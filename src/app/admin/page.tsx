@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 
 const ADMIN_EMAIL = "daniel.onyiri@outlook.com";
@@ -37,9 +37,13 @@ function getSupabase(): SupabaseClient | null {
 }
 
 export default function AdminPage() {
-  const supabase = useMemo(getSupabase, []);
+  const supabase = useMemo(() => getSupabase(), []);
   const [email, setEmail] = useState(ADMIN_EMAIL);
   const [password, setPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [passwordSaving, setPasswordSaving] = useState(false);
+  const [passwordMessage, setPasswordMessage] = useState("");
   const [sessionEmail, setSessionEmail] = useState("");
   const [days, setDays] = useState<number[]>(DEFAULT_DAYS);
   const [bookings, setBookings] = useState<BookingRequest[]>([]);
@@ -51,7 +55,7 @@ export default function AdminPage() {
   const [sendingLink, setSendingLink] = useState(false);
   const [message, setMessage] = useState("");
 
-  async function loadSchedule() {
+  const loadSchedule = useCallback(async () => {
     if (!supabase) {
       setMessage("Supabase settings are missing. Add the project URL and publishable key to the local environment.");
       return;
@@ -64,9 +68,9 @@ export default function AdminPage() {
     }
     if (Array.isArray(data?.open_days)) setDays(data.open_days);
     setMessage("");
-  }
+  }, [supabase]);
 
-  async function loadBookings() {
+  const loadBookings = useCallback(async () => {
     if (!supabase) return;
     setBookingsLoading(true);
     const { data, error } = await supabase.from("zeina_booking_requests")
@@ -78,7 +82,7 @@ export default function AdminPage() {
       setBookingsMessage("");
     }
     setBookingsLoading(false);
-  }
+  }, [supabase]);
 
   useEffect(() => {
     let alive = true;
@@ -104,10 +108,14 @@ export default function AdminPage() {
         window.setTimeout(() => { void loadSchedule(); void loadBookings(); }, 0);
       } else {
         setSessionEmail("");
+        if (session) {
+          setMessage("That account is not authorised for this admin page.");
+          void supabase?.auth.signOut();
+        }
       }
     }) ?? { data: { subscription: { unsubscribe() {} } } };
     return () => { alive = false; listener.subscription.unsubscribe(); };
-  }, [supabase]);
+  }, [supabase, loadSchedule, loadBookings]);
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -120,9 +128,14 @@ export default function AdminPage() {
       setMessage("Use the authorised admin email for this page.");
       return;
     }
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) setMessage("Sign-in failed. Check the email, password and Supabase Auth setup.");
-    setPassword("");
+    try {
+      const { error } = await supabase.auth.signInWithPassword({ email, password });
+      if (error) setMessage("Sign-in failed. Check the email and password, or use a secure sign-in link to create or reset your password.");
+    } catch {
+      setMessage("Could not sign in. Check your connection and try again.");
+    } finally {
+      setPassword("");
+    }
   }
 
   async function sendSignInLink() {
@@ -133,14 +146,48 @@ export default function AdminPage() {
       return;
     }
     setSendingLink(true);
-    const { error } = await supabase.auth.signInWithOtp({
-      email: ADMIN_EMAIL,
-      options: { shouldCreateUser: true, emailRedirectTo: window.location.origin + "/admin" },
-    });
-    setMessage(error
-      ? "Could not send a sign-in link. Check Supabase email settings and the allowed redirect URLs."
-      : "Sign-in link sent. Check the inbox for this email. First use creates its website sign-in; no invitation is needed.");
-    setSendingLink(false);
+    try {
+      const { error } = await supabase.auth.signInWithOtp({
+        email: ADMIN_EMAIL,
+        options: { shouldCreateUser: true, emailRedirectTo: window.location.origin + "/admin" },
+      });
+      setMessage(error
+        ? `Could not send the sign-in link: ${error.message}`
+        : "Sign-in link sent. Open it in this browser, then create your admin password below. This is a secure sign-in link; the site does not add a request limit.");
+    } catch {
+      setMessage("Could not send the sign-in link. Check your connection and Supabase email delivery settings, then try again.");
+    } finally {
+      setSendingLink(false);
+    }
+  }
+
+  async function saveAdminPassword(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setPasswordMessage("");
+    if (!supabase || !sessionEmail) return;
+    if (newPassword.length < 12) {
+      setPasswordMessage("Use at least 12 characters for your password.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordMessage("The passwords do not match.");
+      return;
+    }
+    setPasswordSaving(true);
+    try {
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) {
+        setPasswordMessage(`Could not save the password: ${error.message}`);
+        return;
+      }
+      setNewPassword("");
+      setConfirmPassword("");
+      setPasswordMessage("Admin password saved. You can use it the next time you sign in.");
+    } catch {
+      setPasswordMessage("Could not save the password. Check your connection and try again.");
+    } finally {
+      setPasswordSaving(false);
+    }
   }
 
   function toggleDay(day: number) {
@@ -216,13 +263,27 @@ export default function AdminPage() {
               </label>
               <button type="submit" className="w-full rounded-lg bg-[#1499a2] px-4 py-3 font-semibold text-white hover:bg-[#0e747a]">Sign in</button>
             </form>
-            {message && <p role="status" className="mt-4 rounded-lg bg-[#effbfa] p-3 text-sm leading-5 text-[#315c5e]">{message}</p>}
             <button type="button" onClick={sendSignInLink} disabled={sendingLink} className="mt-3 w-full rounded-lg border border-[#84c6c5] px-4 py-3 font-semibold text-[#155e62] hover:bg-[#effbfa] disabled:opacity-50">{sendingLink ? "Sending link…" : "Email me a secure sign-in link"}</button>
             {message && <p role="status" className="mt-4 rounded-lg bg-[#effbfa] p-3 text-sm leading-5 text-[#315c5e]">{message}</p>}
-            <p className="mt-5 text-xs leading-5 text-[#748b8d]">A first sign-in link creates a website-only Supabase Auth login for this email. No invitation is sent by this page.</p>
+            <p className="mt-5 text-xs leading-5 text-[#748b8d]">For first-time setup, open the secure link in this browser. After signing in, create an admin password below. The website does not add a limit to link requests; Supabase and the email provider may apply their own delivery safeguards.</p>
           </section>
         ) : (
           <div className="mt-9 space-y-6">
+          <section className="rounded-2xl border border-[#d4e9e7] bg-white p-6 shadow-sm sm:p-8">
+            <p className="text-xs font-bold uppercase tracking-[.16em] text-[#1499a2]">Account security</p>
+            <h2 className="mt-2 font-serif text-2xl">Create or update admin password</h2>
+            <p className="mt-2 max-w-2xl text-sm leading-6 text-[#587276]">You are signed in as the authorised admin. Choose a password of at least 12 characters. Your password is stored and checked by Supabase Auth.</p>
+            <form onSubmit={saveAdminPassword} className="mt-5 grid gap-4 sm:grid-cols-2">
+              <label className="block text-sm font-medium">New password
+                <input type="password" autoComplete="new-password" minLength={12} required value={newPassword} onChange={(event) => setNewPassword(event.target.value)} className="mt-2 w-full rounded-lg border border-[#d4e9e7] px-3 py-3 outline-none focus:border-[#1499a2]" />
+              </label>
+              <label className="block text-sm font-medium">Confirm new password
+                <input type="password" autoComplete="new-password" minLength={12} required value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} className="mt-2 w-full rounded-lg border border-[#d4e9e7] px-3 py-3 outline-none focus:border-[#1499a2]" />
+              </label>
+              <button type="submit" disabled={passwordSaving} className="rounded-lg bg-[#1499a2] px-5 py-3 font-semibold text-white disabled:opacity-50 sm:col-span-2 sm:justify-self-start">{passwordSaving ? "Saving password…" : "Save admin password"}</button>
+            </form>
+            {passwordMessage && <p role="status" className="mt-4 rounded-lg bg-[#effbfa] p-3 text-sm leading-5 text-[#315c5e]">{passwordMessage}</p>}
+          </section>
           <section className="rounded-2xl border border-[#d4e9e7] bg-white p-6 shadow-sm sm:p-8">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div><p className="text-xs font-bold uppercase tracking-[.16em] text-[#1499a2]">Booking settings</p><h2 className="mt-2 font-serif text-2xl">Available days</h2><p className="mt-2 max-w-xl text-sm leading-6 text-[#587276]">Select every day Zeina is accepting requests. Changes will affect the public booking form after saving.</p></div>

@@ -1,7 +1,7 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
-import { createClient, SupabaseClient } from "@supabase/supabase-js";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createClient, Session, SupabaseClient } from "@supabase/supabase-js";
 
 const ADMIN_EMAIL = "daniel.onyiri@outlook.com";
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -27,8 +27,38 @@ type BookingRequest = {
   preferred_time: string;
   notes: string | null;
   status: BookingStatus;
+  deposit_status?: "not_requested" | "unpaid" | "paid" | "expired";
+  stripe_checkout_session_id?: string | null;
+  stripe_checkout_url?: string | null;
   created_at: string;
 };
+type MfaEnrollment = { id: string; qrCode: string; secret: string };
+type NotificationLog = {
+  id: string;
+  booking_id: string;
+  event_type: "status_update" | "appointment_reminder";
+  appointment_status: BookingStatus | null;
+  channel: "email" | "sms";
+  recipient: string;
+  delivery_status: "queued" | "sent" | "failed" | "skipped";
+  error_message: string | null;
+  created_at: string;
+};
+
+function dateKey(date: Date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function makeCalendarCells(monthKey: string) {
+  const [year, month] = monthKey.split("-").map(Number);
+  const first = new Date(year, month - 1, 1);
+  const offset = (first.getDay() + 6) % 7;
+  const cellCount = Math.ceil((offset + new Date(year, month, 0).getDate()) / 7) * 7;
+  return Array.from({ length: cellCount }, (_, index) => {
+    const date = new Date(year, month - 1, index - offset + 1);
+    return date.getMonth() === month - 1 ? dateKey(date) : "";
+  });
+}
 
 function getSupabase(): SupabaseClient | null {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -45,12 +75,24 @@ export default function AdminPage() {
   const [passwordSaving, setPasswordSaving] = useState(false);
   const [passwordMessage, setPasswordMessage] = useState("");
   const [sessionEmail, setSessionEmail] = useState("");
+  const [mfaRequired, setMfaRequired] = useState(false);
+  const [mfaFactorId, setMfaFactorId] = useState("");
+  const [mfaCode, setMfaCode] = useState("");
+  const [mfaMessage, setMfaMessage] = useState("");
+  const [mfaBusy, setMfaBusy] = useState(false);
+  const [mfaEnrollment, setMfaEnrollment] = useState<MfaEnrollment | null>(null);
   const [days, setDays] = useState<number[]>(DEFAULT_DAYS);
   const [bookings, setBookings] = useState<BookingRequest[]>([]);
+  const [notificationLogs, setNotificationLogs] = useState<NotificationLog[]>([]);
+  const [appointmentView, setAppointmentView] = useState<"list" | "calendar">("list");
+  const [calendarMonthKey, setCalendarMonthKey] = useState("");
+  const [calendarSelectedDate, setCalendarSelectedDate] = useState("");
+  const calendarInitialized = useRef(false);
   const [bookingsLoading, setBookingsLoading] = useState(false);
   const [bookingsMessage, setBookingsMessage] = useState("");
   const [updatingBooking, setUpdatingBooking] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [updatingDeposit, setUpdatingDeposit] = useState("");
+  const [loading, setLoading] = useState(() => Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY));
   const [saving, setSaving] = useState(false);
   const [sendingLink, setSendingLink] = useState(false);
   const [message, setMessage] = useState("");
@@ -73,49 +115,83 @@ export default function AdminPage() {
   const loadBookings = useCallback(async () => {
     if (!supabase) return;
     setBookingsLoading(true);
-    const { data, error } = await supabase.from("zeina_booking_requests")
-      .select("*").order("created_at", { ascending: false });
-    if (error) {
+    const [bookingResult, logResult] = await Promise.all([
+      supabase.from("zeina_booking_requests").select("*").order("created_at", { ascending: false }),
+      supabase.from("zeina_booking_notification_logs").select("*").order("created_at", { ascending: false }).limit(200),
+    ]);
+    if (bookingResult.error) {
       setBookingsMessage("Booking requests are not available yet. Apply the booking requests database setup in Supabase.");
     } else {
-      setBookings(data as BookingRequest[]);
-      setBookingsMessage("");
+      setBookings(bookingResult.data as BookingRequest[]);
+      setBookingsMessage(logResult.error ? "Bookings loaded. Apply the notifications database setup to enable delivery history." : "");
     }
+    if (!logResult.error) setNotificationLogs(logResult.data as NotificationLog[]);
     setBookingsLoading(false);
   }, [supabase]);
 
+  const resumeSession = useCallback(async (session: Session | null) => {
+    if (!supabase || !session) {
+      setSessionEmail("");
+      setMfaRequired(false);
+      setMfaFactorId("");
+      setLoading(false);
+      return;
+    }
+    const userEmail = session.user.email ?? "";
+    if (userEmail.toLowerCase() !== ADMIN_EMAIL.toLowerCase()) {
+      await supabase.auth.signOut();
+      setSessionEmail("");
+      setMessage("That account is not authorised for this admin page.");
+      setLoading(false);
+      return;
+    }
+    setSessionEmail(userEmail);
+    if (!calendarInitialized.current) {
+      const todayKey = dateKey(new Date());
+      setCalendarMonthKey(todayKey.slice(0, 7));
+      setCalendarSelectedDate(todayKey);
+      calendarInitialized.current = true;
+    }
+    const [factorResult, assuranceResult] = await Promise.all([
+      supabase.auth.mfa.listFactors(),
+      supabase.auth.mfa.getAuthenticatorAssuranceLevel(),
+    ]);
+    const { data: factors } = factorResult;
+    const { data: assurance } = assuranceResult;
+    if (factorResult.error || assuranceResult.error) {
+      setMfaRequired(true);
+      setMfaMessage("Could not verify your MFA status. Sign out and try again before opening appointment data.");
+      setLoading(false);
+      return;
+    }
+    const verifiedFactor = factors?.totp.find((factor) => factor.status === "verified");
+    setMfaFactorId(verifiedFactor?.id ?? "");
+    const needsChallenge = Boolean(verifiedFactor && assurance?.nextLevel === "aal2" && assurance.currentLevel !== "aal2");
+    setMfaRequired(needsChallenge);
+    if (!needsChallenge && verifiedFactor) {
+      await Promise.all([loadSchedule(), loadBookings()]);
+    }
+    setLoading(false);
+  }, [supabase, loadSchedule, loadBookings]);
+
   useEffect(() => {
     let alive = true;
-    async function checkSession() {
-      if (!supabase) { setLoading(false); return; }
-      const { data } = await supabase.auth.getSession();
-      if (!alive) return;
-      if (data.session?.user.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase()) {
-        setSessionEmail(data.session.user.email);
-        await loadSchedule();
-        await loadBookings();
-      } else if (data.session) {
-        await supabase.auth.signOut();
-        setMessage("That account is not authorised for this admin page.");
+    if (!supabase) return;
+    void supabase.auth.getSession().then(({ data }) => {
+      if (alive) void resumeSession(data.session);
+    }).catch(() => {
+      if (alive) {
+        setMessage("Could not check your admin session. Refresh the page and try again.");
+        setLoading(false);
       }
-      setLoading(false);
-    }
-    checkSession();
-    const { data: listener } = supabase?.auth.onAuthStateChange((_event, session) => {
-      if (!alive) return;
-      if (session?.user.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase()) {
-        setSessionEmail(session.user.email);
-        window.setTimeout(() => { void loadSchedule(); void loadBookings(); }, 0);
-      } else {
-        setSessionEmail("");
-        if (session) {
-          setMessage("That account is not authorised for this admin page.");
-          void supabase?.auth.signOut();
-        }
-      }
-    }) ?? { data: { subscription: { unsubscribe() {} } } };
+    });
+    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!alive || event === "INITIAL_SESSION") return;
+      setLoading(true);
+      window.setTimeout(() => { if (alive) void resumeSession(session); }, 0);
+    });
     return () => { alive = false; listener.subscription.unsubscribe(); };
-  }, [supabase, loadSchedule, loadBookings]);
+  }, [supabase, resumeSession]);
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -190,6 +266,82 @@ export default function AdminPage() {
     }
   }
 
+  async function beginMfaEnrollment() {
+    if (!supabase || !sessionEmail) return;
+    setMfaBusy(true);
+    setMfaMessage("");
+    try {
+      const { data, error } = await supabase.auth.mfa.enroll({
+        factorType: "totp",
+        friendlyName: "Braids by Zeina admin authenticator",
+        issuer: "Braids by Zeina",
+      });
+      if (error) {
+        setMfaMessage(`Could not start authenticator setup: ${error.message}`);
+      } else {
+        setMfaEnrollment({ id: data.id, qrCode: `data:image/svg+xml;utf-8,${encodeURIComponent(data.totp.qr_code)}`, secret: data.totp.secret });
+      }
+    } catch {
+      setMfaMessage("Could not start authenticator setup. Check your connection and try again.");
+    } finally {
+      setMfaBusy(false);
+    }
+  }
+
+  async function verifyMfaEnrollment(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!supabase || !mfaEnrollment) return;
+    setMfaBusy(true);
+    setMfaMessage("");
+    try {
+      const { error } = await supabase.auth.mfa.challengeAndVerify({ factorId: mfaEnrollment.id, code: mfaCode.trim() });
+      if (error) {
+        setMfaMessage("That code was not accepted. Check your authenticator app and try the current code.");
+        return;
+      }
+      setMfaFactorId(mfaEnrollment.id);
+      setMfaEnrollment(null);
+      setMfaCode("");
+      setMfaRequired(false);
+      setMfaMessage("Authenticator app verified. A fresh code will be required at the next sign-in.");
+      await Promise.all([loadSchedule(), loadBookings()]);
+    } catch {
+      setMfaMessage("Could not verify the authenticator code. Check your connection and try again.");
+    } finally {
+      setMfaBusy(false);
+    }
+  }
+
+  async function verifyMfaChallenge(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!supabase || !mfaFactorId) return;
+    setMfaBusy(true);
+    setMfaMessage("");
+    try {
+      const { error } = await supabase.auth.mfa.challengeAndVerify({ factorId: mfaFactorId, code: mfaCode.trim() });
+      if (error) {
+        setMfaMessage("That code was not accepted. Check your authenticator app and try the current code.");
+        return;
+      }
+      setMfaRequired(false);
+      setMfaCode("");
+      await Promise.all([loadSchedule(), loadBookings()]);
+    } catch {
+      setMfaMessage("Could not verify the authenticator code. Check your connection and try again.");
+    } finally {
+      setMfaBusy(false);
+    }
+  }
+
+  function moveCalendarMonth(amount: number) {
+    if (!calendarMonthKey) return;
+    const [year, month] = calendarMonthKey.split("-").map(Number);
+    const next = new Date(year, month - 1 + amount, 1);
+    const nextKey = `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, "0")}`;
+    setCalendarMonthKey(nextKey);
+    setCalendarSelectedDate(`${nextKey}-01`);
+  }
+
   function toggleDay(day: number) {
     setDays((current) => {
       if (current.includes(day)) {
@@ -222,14 +374,53 @@ export default function AdminPage() {
     if (!supabase || !sessionEmail) return;
     setUpdatingBooking(id);
     setBookingsMessage("");
-    const { error } = await supabase.from("zeina_booking_requests")
-      .update({ status, updated_at: new Date().toISOString() }).eq("id", id);
-    if (error) {
-      setBookingsMessage("Could not update this request. Please try again.");
-    } else {
+    try {
+      const { data } = await supabase.auth.getSession();
+      if (!data.session?.access_token) throw new Error("Sign in again to update this booking.");
+      const response = await fetch("/api/bookings/status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${data.session.access_token}` },
+        body: JSON.stringify({ id, status }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || "Could not update this request.");
       setBookings((current) => current.map((booking) => booking.id === id ? { ...booking, status } : booking));
+      const failed = Array.isArray(result.notifications) && result.notifications.some((item: { deliveryStatus?: string }) => item.deliveryStatus !== "sent");
+      setBookingsMessage(failed ? "Status saved. One or more notifications could not be sent; review the delivery history below." : "Status saved and selected customer notifications were sent.");
+      await loadBookings();
+    } catch (error) {
+      setBookingsMessage(error instanceof Error ? error.message : "Could not update this request. Please try again.");
+    } finally {
+      setUpdatingBooking("");
     }
-    setUpdatingBooking("");
+  }
+
+  async function manageTestDeposit(bookingId: string, action: "create" | "refresh") {
+    if (!supabase || !sessionEmail) return;
+    setUpdatingDeposit(bookingId);
+    setBookingsMessage("");
+    try {
+      const { data } = await supabase.auth.getSession();
+      if (!data.session?.access_token) throw new Error("Sign in again to manage this deposit.");
+      const response = await fetch("/api/bookings/deposit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${data.session.access_token}` },
+        body: JSON.stringify({ bookingId, action }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || "Could not manage the test deposit.");
+      setBookings((current) => current.map((booking) => booking.id === bookingId ? {
+        ...booking,
+        deposit_status: result.depositStatus,
+        stripe_checkout_url: result.checkoutUrl || booking.stripe_checkout_url,
+        stripe_checkout_session_id: result.sessionId || booking.stripe_checkout_session_id,
+      } : booking));
+      setBookingsMessage(action === "create" ? "Stripe test deposit link created. It cannot collect real money." : `Stripe test payment status: ${result.depositStatus}.`);
+    } catch (error) {
+      setBookingsMessage(error instanceof Error ? error.message : "Could not manage the test deposit.");
+    } finally {
+      setUpdatingDeposit("");
+    }
   }
 
   async function signOut() {
@@ -238,6 +429,10 @@ export default function AdminPage() {
     setPassword("");
     setMessage("You have signed out.");
   }
+
+  const calendarCells = calendarMonthKey ? makeCalendarCells(calendarMonthKey) : [];
+  const bookingsForSelectedDate = bookings.filter((booking) => booking.preferred_date === calendarSelectedDate);
+  const visibleBookings = appointmentView === "calendar" ? bookingsForSelectedDate : bookings;
 
   if (loading) return <main className="grid min-h-screen place-items-center bg-[#effbfa] text-[#17383b]">Loading private admin…</main>;
 
@@ -267,6 +462,20 @@ export default function AdminPage() {
             {message && <p role="status" className="mt-4 rounded-lg bg-[#effbfa] p-3 text-sm leading-5 text-[#315c5e]">{message}</p>}
             <p className="mt-5 text-xs leading-5 text-[#748b8d]">For first-time setup, open the secure link in this browser. After signing in, create an admin password below. The website does not add a limit to link requests; Supabase and the email provider may apply their own delivery safeguards.</p>
           </section>
+        ) : mfaRequired ? (
+          <section className="mx-auto mt-12 max-w-md rounded-2xl border border-[#d4e9e7] bg-white p-6 shadow-sm sm:p-8">
+            <p className="text-xs font-bold uppercase tracking-[.16em] text-[#1499a2]">Extra sign-in check</p>
+            <h2 className="mt-2 font-serif text-2xl">Verify your authenticator code</h2>
+            <p className="mt-2 text-sm leading-6 text-[#587276]">Enter the current code from the authenticator app linked to this admin account.</p>
+            {mfaFactorId ? <form onSubmit={verifyMfaChallenge} className="mt-5 space-y-4">
+              <label className="block text-sm font-medium">6-digit code
+                <input inputMode="numeric" pattern="[0-9]{6}" autoComplete="one-time-code" required value={mfaCode} onChange={(event) => setMfaCode(event.target.value.replace(/\D/g, "").slice(0, 6))} className="mt-2 w-full rounded-lg border border-[#d4e9e7] px-3 py-3 tracking-[.3em] outline-none focus:border-[#1499a2]" />
+              </label>
+              <button type="submit" disabled={mfaBusy || mfaCode.length !== 6} className="w-full rounded-lg bg-[#1499a2] px-4 py-3 font-semibold text-white disabled:opacity-50">{mfaBusy ? "Verifying…" : "Verify and continue"}</button>
+            </form> : <p className="mt-4 text-sm text-[#765e2c]">MFA status could not be checked. Sign out and try again before continuing.</p>}
+            {mfaMessage && <p role="status" className="mt-4 rounded-lg bg-[#effbfa] p-3 text-sm leading-5 text-[#315c5e]">{mfaMessage}</p>}
+            <button type="button" onClick={signOut} className="mt-4 w-full rounded-lg border border-[#c6dfdc] px-4 py-3 text-sm">Sign out</button>
+          </section>
         ) : (
           <div className="mt-9 space-y-6">
           <section className="rounded-2xl border border-[#d4e9e7] bg-white p-6 shadow-sm sm:p-8">
@@ -284,6 +493,25 @@ export default function AdminPage() {
             </form>
             {passwordMessage && <p role="status" className="mt-4 rounded-lg bg-[#effbfa] p-3 text-sm leading-5 text-[#315c5e]">{passwordMessage}</p>}
           </section>
+          <section className="rounded-2xl border border-[#d4e9e7] bg-white p-6 shadow-sm sm:p-8">
+            <p className="text-xs font-bold uppercase tracking-[.16em] text-[#1499a2]">Two-step sign-in</p>
+            <h2 className="mt-2 font-serif text-2xl">Authenticator app</h2>
+            {mfaFactorId ? <p className="mt-2 text-sm leading-6 text-[#587276]">An authenticator app is verified for this admin account. A fresh code is required at sign-in.</p> : <>
+              <p className="mt-2 max-w-2xl text-sm leading-6 text-[#587276]">Add an authenticator app such as Microsoft Authenticator, Google Authenticator, or 1Password. You will need its rotating code at each admin sign-in.</p>
+              {!mfaEnrollment ? <button type="button" onClick={beginMfaEnrollment} disabled={mfaBusy} className="mt-5 rounded-lg bg-[#1499a2] px-5 py-3 font-semibold text-white disabled:opacity-50">{mfaBusy ? "Starting setup…" : "Set up authenticator app"}</button> : <form onSubmit={verifyMfaEnrollment} className="mt-5 space-y-4">
+                <div className="flex flex-wrap items-center gap-5 rounded-xl bg-[#f5faf9] p-4">
+                  <img src={mfaEnrollment.qrCode} alt="Authenticator setup QR code" width={164} height={164} className="rounded-lg border border-[#d4e9e7] bg-white p-2" />
+                  <div className="min-w-0 flex-1"><p className="text-sm font-semibold">Scan this code in your authenticator app</p><p className="mt-2 text-xs leading-5 text-[#587276]">Or enter this setup key manually. Keep it private.</p><code className="mt-2 block break-all rounded bg-white p-2 text-xs">{mfaEnrollment.secret}</code></div>
+                </div>
+                <label className="block text-sm font-medium">Authenticator code
+                  <input inputMode="numeric" pattern="[0-9]{6}" autoComplete="one-time-code" required value={mfaCode} onChange={(event) => setMfaCode(event.target.value.replace(/\D/g, "").slice(0, 6))} className="mt-2 w-full rounded-lg border border-[#d4e9e7] px-3 py-3 tracking-[.3em] outline-none focus:border-[#1499a2] sm:max-w-xs" />
+                </label>
+                <div className="flex flex-wrap gap-3"><button type="submit" disabled={mfaBusy || mfaCode.length !== 6} className="rounded-lg bg-[#1499a2] px-5 py-3 font-semibold text-white disabled:opacity-50">{mfaBusy ? "Verifying…" : "Verify and enable MFA"}</button><button type="button" onClick={() => { setMfaEnrollment(null); setMfaCode(""); }} className="rounded-lg border border-[#d4e9e7] px-5 py-3 text-sm">Cancel setup</button></div>
+              </form>}
+            </>}
+            {mfaMessage && !mfaRequired && <p role="status" className="mt-4 rounded-lg bg-[#effbfa] p-3 text-sm leading-5 text-[#315c5e]">{mfaMessage}</p>}
+          </section>
+          {mfaFactorId ? <>
           <section className="rounded-2xl border border-[#d4e9e7] bg-white p-6 shadow-sm sm:p-8">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div><p className="text-xs font-bold uppercase tracking-[.16em] text-[#1499a2]">Booking settings</p><h2 className="mt-2 font-serif text-2xl">Available days</h2><p className="mt-2 max-w-xl text-sm leading-6 text-[#587276]">Select every day Zeina is accepting requests. Changes will affect the public booking form after saving.</p></div>
@@ -307,12 +535,22 @@ export default function AdminPage() {
           <section className="overflow-hidden rounded-2xl border border-[#d4e9e7] bg-white shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#e5f0ef] px-6 py-5 sm:px-8">
               <div><p className="text-xs font-bold uppercase tracking-[.16em] text-[#1499a2]">Customer requests</p><h2 className="mt-1 font-serif text-2xl">Appointments</h2><p className="mt-1 text-sm text-[#587276]">Requests are not confirmed appointments until Zeina agrees the time with the customer.</p></div>
-              <div className="flex items-center gap-3"><span className="rounded-full bg-[#effbfa] px-3 py-2 text-xs font-semibold text-[#1a747a]">{bookings.length} {bookings.length === 1 ? "request" : "requests"}</span><button type="button" onClick={loadBookings} disabled={bookingsLoading} className="rounded-lg border border-[#c6dfdc] px-4 py-2 text-sm disabled:opacity-50">{bookingsLoading ? "Refreshing…" : "Refresh"}</button></div>
+              <div className="flex flex-wrap items-center gap-2"><span className="rounded-full bg-[#effbfa] px-3 py-2 text-xs font-semibold text-[#1a747a]">{bookings.length} {bookings.length === 1 ? "request" : "requests"}</span><div className="flex rounded-lg border border-[#c6dfdc] p-1"><button type="button" aria-pressed={appointmentView === "list"} onClick={() => setAppointmentView("list")} className={`rounded-md px-3 py-1.5 text-xs ${appointmentView === "list" ? "bg-[#e5f7f5] font-semibold text-[#155e62]" : "text-[#587276]"}`}>List</button><button type="button" aria-pressed={appointmentView === "calendar"} onClick={() => setAppointmentView("calendar")} className={`rounded-md px-3 py-1.5 text-xs ${appointmentView === "calendar" ? "bg-[#e5f7f5] font-semibold text-[#155e62]" : "text-[#587276]"}`}>Calendar</button></div><button type="button" onClick={loadBookings} disabled={bookingsLoading} className="rounded-lg border border-[#c6dfdc] px-4 py-2 text-sm disabled:opacity-50">{bookingsLoading ? "Refreshing…" : "Refresh"}</button></div>
             </div>
+            {appointmentView === "calendar" && <div className="border-b border-[#e5f0ef] px-6 py-5 sm:px-8">
+              <div className="mb-4 flex items-center justify-between gap-3"><button type="button" onClick={() => moveCalendarMonth(-1)} className="rounded-lg border border-[#c6dfdc] px-3 py-2 text-sm" aria-label="Previous month">←</button><h3 className="font-serif text-xl">{calendarMonthKey ? new Date(Number(calendarMonthKey.slice(0, 4)), Number(calendarMonthKey.slice(5, 7)) - 1, 1).toLocaleDateString("en-GB", { month: "long", year: "numeric" }) : "Calendar"}</h3><button type="button" onClick={() => moveCalendarMonth(1)} className="rounded-lg border border-[#c6dfdc] px-3 py-2 text-sm" aria-label="Next month">→</button></div>
+              <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-semibold uppercase tracking-wide text-[#748b8d] sm:gap-2">{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day) => <span key={day} className="py-2">{day}</span>)}</div>
+              <div className="grid grid-cols-7 gap-1 sm:gap-2">{calendarCells.map((day, index) => {
+                const dayBookings = day ? bookings.filter((booking) => booking.preferred_date === day) : [];
+                const selected = day === calendarSelectedDate;
+                return day ? <button key={day} type="button" onClick={() => setCalendarSelectedDate(day)} aria-pressed={selected} className={`min-h-16 rounded-lg border p-1.5 text-left sm:min-h-20 sm:p-2 ${selected ? "border-[#1499a2] bg-[#e5f7f5] ring-1 ring-[#1499a2]" : "border-[#edf2ef] hover:border-[#9ecfcd]"}`}><span className="text-xs font-semibold">{Number(day.slice(8, 10))}</span>{dayBookings.length > 0 && <span className="mt-1 block rounded bg-white/80 px-1 py-0.5 text-[9px] leading-4 text-[#155e62] sm:text-[10px]">{dayBookings.length} {dayBookings.length === 1 ? "booking" : "bookings"}</span>}</button> : <span key={`empty-${index}`} className="min-h-16 sm:min-h-20" />;
+              })}</div>
+              <p className="mt-4 text-sm font-medium text-[#315c5e]">{calendarSelectedDate ? new Date(`${calendarSelectedDate}T12:00:00`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" }) : "Select a day"} · {bookingsForSelectedDate.length} {bookingsForSelectedDate.length === 1 ? "appointment" : "appointments"}</p>
+            </div>}
             {bookingsMessage && <p role="status" className="mx-6 mt-5 rounded-lg bg-[#fff7e5] p-3 text-sm leading-5 text-[#765e2c] sm:mx-8">{bookingsMessage}</p>}
-            {bookingsLoading && bookings.length === 0 ? <p className="px-6 py-10 text-center text-sm text-[#748b8d]">Loading booking requests…</p> : bookings.length === 0 ? <div className="px-6 py-12 text-center"><h3 className="font-serif text-xl">No booking requests yet</h3><p className="mt-2 text-sm text-[#748b8d]">New customer requests will appear here.</p></div> : (
+            {bookingsLoading && bookings.length === 0 ? <p className="px-6 py-10 text-center text-sm text-[#748b8d]">Loading booking requests…</p> : bookings.length === 0 ? <div className="px-6 py-12 text-center"><h3 className="font-serif text-xl">No booking requests yet</h3><p className="mt-2 text-sm text-[#748b8d]">New customer requests will appear here.</p></div> : visibleBookings.length === 0 ? <div className="px-6 py-10 text-center text-sm text-[#748b8d]">No requests on this day.</div> : (
               <div className="divide-y divide-[#e5f0ef]">
-                {bookings.map((booking) => <article key={booking.id} className="grid gap-4 px-6 py-6 sm:px-8 lg:grid-cols-[1fr_1fr_auto] lg:items-start">
+                {visibleBookings.map((booking) => <article key={booking.id} className="grid gap-4 px-6 py-6 sm:px-8 lg:grid-cols-[1fr_1fr_auto] lg:items-start">
                   <div>
                     <div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold">{booking.customer_name}</h3><span className="rounded-full bg-[#effbfa] px-2.5 py-1 text-[11px] font-semibold capitalize text-[#1a747a]">{booking.status}</span></div>
                     <a className="mt-2 block break-all text-sm text-[#147e86] underline underline-offset-2" href={`mailto:${booking.customer_email}`}>{booking.customer_email}</a>
@@ -324,6 +562,16 @@ export default function AdminPage() {
                     <p className="font-semibold">{booking.service}{booking.size ? ` · ${booking.size}` : ""}</p>
                     <p>{new Date(`${booking.preferred_date}T12:00:00`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" })} at {booking.preferred_time.slice(0, 5)}</p>
                     <p>Estimated price: {booking.estimated_price == null ? "to confirm" : `£${booking.estimated_price}`}</p>
+                    {booking.status === "confirmed" && <div className="mt-3 rounded-lg border border-[#c6dfdc] bg-[#f7faf9] p-3">
+                      <p className="text-xs font-bold uppercase tracking-wide text-[#155e62]">Stripe deposit · test mode only</p>
+                      <p className="mt-1 text-xs text-[#587276]">No real charge or payout. Use this to test Checkout only; live deposits must use Zeina’s own Stripe account.</p>
+                      <p className="mt-2 text-sm font-semibold capitalize">Status: {(booking.deposit_status ?? "not_requested").replaceAll("_", " ")}</p>
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        <button type="button" onClick={() => void manageTestDeposit(booking.id, "create")} disabled={updatingDeposit === booking.id} className="rounded-lg bg-[#1499a2] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">{updatingDeposit === booking.id ? "Working…" : "Create test deposit link"}</button>
+                        {booking.stripe_checkout_session_id && <button type="button" onClick={() => void manageTestDeposit(booking.id, "refresh")} disabled={updatingDeposit === booking.id} className="rounded-lg border border-[#c6dfdc] px-3 py-2 text-xs disabled:opacity-50">Refresh test status</button>}
+                        {booking.stripe_checkout_url && <a href={booking.stripe_checkout_url} target="_blank" rel="noreferrer" className="rounded-lg border border-[#c6dfdc] px-3 py-2 text-xs underline">Open test Checkout</a>}
+                      </div>
+                    </div>}
                     {booking.addons?.length > 0 && <p>Add-ons: {booking.addons.join(", ")}</p>}
                     {(booking.hair_colour || booking.hair_colour_custom) && <p>Hair colour: {booking.hair_colour_custom || booking.hair_colour}</p>}
                     <p>{booking.location_type === "home" ? `Home service${booking.address ? ` · ${booking.address}` : ""}` : "Zeina’s location, Walsall WS2"}</p>
@@ -334,10 +582,17 @@ export default function AdminPage() {
                       {BOOKING_STATUSES.map((status) => <option key={status} value={status} className="capitalize">{status}</option>)}
                     </select>
                   </label>
+                  <details className="rounded-lg bg-[#f7faf9] px-3 py-2 text-xs text-[#587276] lg:col-span-3">
+                    <summary className="cursor-pointer font-semibold">Notification delivery history ({notificationLogs.filter((log) => log.booking_id === booking.id).length})</summary>
+                    <div className="mt-2 space-y-2">
+                      {notificationLogs.filter((log) => log.booking_id === booking.id).length === 0 ? <p>No notifications recorded for this request yet.</p> : notificationLogs.filter((log) => log.booking_id === booking.id).map((log) => <p key={log.id} className="flex flex-wrap justify-between gap-2 border-t border-[#e5f0ef] pt-2"><span>{log.event_type === "appointment_reminder" ? "Reminder" : `Status: ${log.appointment_status ?? "updated"}`} · {log.channel} · {log.recipient}</span><span className="capitalize">{log.delivery_status}{log.error_message ? ` · ${log.error_message}` : ""} · {new Date(log.created_at).toLocaleString("en-GB")}</span></p>)}
+                    </div>
+                  </details>
                 </article>)}
               </div>
             )}
           </section>
+          </> : <section className="rounded-2xl border border-[#d4e9e7] bg-white p-6 shadow-sm sm:p-8"><p className="text-xs font-bold uppercase tracking-[.16em] text-[#1499a2]">Secure access required</p><h2 className="mt-2 font-serif text-2xl">Enable two-step sign-in to continue</h2><p className="mt-2 text-sm leading-6 text-[#587276]">Appointments and availability stay locked until you verify an authenticator app above. This is also enforced by the database.</p></section>}
           </div>
         )}
       </div>

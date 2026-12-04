@@ -18,6 +18,8 @@ type BookingInput = {
   date?: unknown;
   time?: unknown;
   notes?: unknown;
+  notifyEmail?: unknown;
+  notifySms?: unknown;
 };
 
 const cleanText = (value: unknown, max: number): string | null => {
@@ -50,9 +52,11 @@ export async function POST(request: Request) {
   const locationType = input.locationType === "home" || input.locationType === "studio" ? input.locationType : null;
   const addons = Array.isArray(input.addons) && input.addons.length <= 12 && input.addons.every((item) => typeof item === "string" && item.length <= 100)
     ? input.addons as string[] : null;
+  const notifyEmail = input.notifyEmail !== false;
+  const notifySms = input.notifySms === true;
   const price = input.price === null ? null : typeof input.price === "number" && Number.isFinite(input.price) && input.price >= 0 ? input.price : undefined;
 
-  if (!name || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !service || !date || !time || !locationType || !addons || price === undefined) {
+  if (!name || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !service || !date || !time || !locationType || !addons || price === undefined || (!notifyEmail && !notifySms)) {
     return Response.json({ error: "Please check the required booking details and try again." }, { status: 400 });
   }
 
@@ -62,10 +66,15 @@ export async function POST(request: Request) {
   }
 
   const supabase = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+  const customerPhone = cleanText(input.phone, 40);
+  if (notifySms && !customerPhone) {
+    return Response.json({ error: "Enter a phone number before opting into text updates." }, { status: 400 });
+  }
+
   const { error } = await supabase.from("zeina_booking_requests").insert({
     customer_name: name,
     customer_email: email,
-    customer_phone: cleanText(input.phone, 40),
+    customer_phone: customerPhone,
     customer_whatsapp: cleanText(input.whatsapp, 40),
     service,
     size: cleanText(input.size, 80),
@@ -78,6 +87,9 @@ export async function POST(request: Request) {
     preferred_date: date,
     preferred_time: time,
     notes: cleanText(input.notes, 2000),
+    notify_email: notifyEmail,
+    notify_sms: notifySms,
+    sms_consent_at: notifySms ? new Date().toISOString() : null,
     status: "pending",
   });
 

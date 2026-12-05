@@ -38,6 +38,7 @@ export async function POST(request: Request) {
   const updatedAt = new Date().toISOString();
   const { error: updateError } = await supabase.from("zeina_booking_requests")
     .update({ status, updated_at: updatedAt }).eq("id", booking.id);
+  if (updateError?.code === "23P01") return Response.json({ error: "Another pending or confirmed request already uses that time. Resolve the conflicting request before confirming this one." }, { status: 409 });
   if (updateError) return Response.json({ error: "Could not update this booking. Please try again." }, { status: 503 });
 
   if (!(status === "confirmed" || status === "declined" || status === "cancelled")) {

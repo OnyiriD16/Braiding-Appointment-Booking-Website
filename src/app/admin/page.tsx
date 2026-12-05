@@ -27,6 +27,7 @@ type BookingRequest = {
   preferred_time: string;
   notes: string | null;
   status: BookingStatus;
+  is_test: boolean;
   deposit_status?: "not_requested" | "unpaid" | "paid" | "expired";
   stripe_checkout_session_id?: string | null;
   stripe_checkout_url?: string | null;
@@ -86,6 +87,7 @@ export default function AdminPage() {
   const [bookings, setBookings] = useState<BookingRequest[]>([]);
   const [notificationLogs, setNotificationLogs] = useState<NotificationLog[]>([]);
   const [appointmentView, setAppointmentView] = useState<"list" | "calendar">("list");
+  const [showTestBookings, setShowTestBookings] = useState(false);
   const [calendarMonthKey, setCalendarMonthKey] = useState("");
   const [calendarSelectedDate, setCalendarSelectedDate] = useState("");
   const calendarInitialized = useRef(false);
@@ -397,6 +399,16 @@ export default function AdminPage() {
     }
   }
 
+  async function toggleTestBooking(booking: BookingRequest) {
+    if (!supabase || !sessionEmail) return;
+    const { error } = await supabase.from("zeina_booking_requests").update({ is_test: !booking.is_test }).eq("id", booking.id);
+    if (error) setBookingsMessage("Could not change the test label. Apply the latest booking reliability migration in Supabase first.");
+    else {
+      setBookings((current) => current.map((item) => item.id === booking.id ? { ...item, is_test: !booking.is_test } : item));
+      setBookingsMessage(booking.is_test ? "Request moved back into the regular appointment list." : "Request marked as a test and separated from regular appointments.");
+    }
+  }
+
   async function manageTestDeposit(bookingId: string) {
     if (!supabase || !sessionEmail) return;
     setUpdatingDeposit(bookingId);
@@ -433,8 +445,9 @@ export default function AdminPage() {
   }
 
   const calendarCells = calendarMonthKey ? makeCalendarCells(calendarMonthKey) : [];
-  const bookingsForSelectedDate = bookings.filter((booking) => booking.preferred_date === calendarSelectedDate);
-  const visibleBookings = appointmentView === "calendar" ? bookingsForSelectedDate : bookings;
+  const filteredBookings = bookings.filter((booking) => showTestBookings || !booking.is_test);
+  const bookingsForSelectedDate = filteredBookings.filter((booking) => booking.preferred_date === calendarSelectedDate);
+  const visibleBookings = appointmentView === "calendar" ? bookingsForSelectedDate : filteredBookings;
 
   if (loading) return <main className="grid min-h-screen place-items-center bg-[#effbfa] text-[#17383b]">Loading private admin…</main>;
 
@@ -561,13 +574,13 @@ export default function AdminPage() {
           <section className="overflow-hidden rounded-2xl border border-[#d4e9e7] bg-white shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#e5f0ef] px-6 py-5 sm:px-8">
               <div><p className="text-xs font-bold uppercase tracking-[.16em] text-[#1499a2]">Customer requests</p><h2 className="mt-1 font-serif text-2xl">Appointments</h2><p className="mt-1 text-sm text-[#587276]">Requests are not confirmed appointments until Zeina agrees the time with the customer.</p></div>
-              <div className="flex flex-wrap items-center gap-2"><span className="rounded-full bg-[#effbfa] px-3 py-2 text-xs font-semibold text-[#1a747a]">{bookings.length} {bookings.length === 1 ? "request" : "requests"}</span><div className="flex rounded-lg border border-[#c6dfdc] p-1"><button type="button" aria-pressed={appointmentView === "list"} onClick={() => setAppointmentView("list")} className={`rounded-md px-3 py-1.5 text-xs ${appointmentView === "list" ? "bg-[#e5f7f5] font-semibold text-[#155e62]" : "text-[#587276]"}`}>List</button><button type="button" aria-pressed={appointmentView === "calendar"} onClick={() => setAppointmentView("calendar")} className={`rounded-md px-3 py-1.5 text-xs ${appointmentView === "calendar" ? "bg-[#e5f7f5] font-semibold text-[#155e62]" : "text-[#587276]"}`}>Calendar</button></div><button type="button" onClick={loadBookings} disabled={bookingsLoading} className="rounded-lg border border-[#c6dfdc] px-4 py-2 text-sm disabled:opacity-50">{bookingsLoading ? "Refreshing…" : "Refresh"}</button></div>
+              <div className="flex flex-wrap items-center gap-2"><span className="rounded-full bg-[#effbfa] px-3 py-2 text-xs font-semibold text-[#1a747a]">{filteredBookings.length} {filteredBookings.length === 1 ? "request" : "requests"}</span><button type="button" aria-pressed={showTestBookings} onClick={() => setShowTestBookings((value) => !value)} className={`rounded-lg border px-3 py-2 text-xs ${showTestBookings ? "border-[#c99a65] bg-[#fff7e5] text-[#765e2c]" : "border-[#c6dfdc] text-[#587276]"}`}>{showTestBookings ? "Hide test requests" : `Show test requests (${bookings.filter((item) => item.is_test).length})`}</button><div className="flex rounded-lg border border-[#c6dfdc] p-1"><button type="button" aria-pressed={appointmentView === "list"} onClick={() => setAppointmentView("list")} className={`rounded-md px-3 py-1.5 text-xs ${appointmentView === "list" ? "bg-[#e5f7f5] font-semibold text-[#155e62]" : "text-[#587276]"}`}>List</button><button type="button" aria-pressed={appointmentView === "calendar"} onClick={() => setAppointmentView("calendar")} className={`rounded-md px-3 py-1.5 text-xs ${appointmentView === "calendar" ? "bg-[#e5f7f5] font-semibold text-[#155e62]" : "text-[#587276]"}`}>Calendar</button></div><button type="button" onClick={loadBookings} disabled={bookingsLoading} className="rounded-lg border border-[#c6dfdc] px-4 py-2 text-sm disabled:opacity-50">{bookingsLoading ? "Refreshing…" : "Refresh"}</button></div>
             </div>
             {appointmentView === "calendar" && <div className="border-b border-[#e5f0ef] px-6 py-5 sm:px-8">
               <div className="mb-4 flex items-center justify-between gap-3"><button type="button" onClick={() => moveCalendarMonth(-1)} className="rounded-lg border border-[#c6dfdc] px-3 py-2 text-sm" aria-label="Previous month">←</button><h3 className="font-serif text-xl">{calendarMonthKey ? new Date(Number(calendarMonthKey.slice(0, 4)), Number(calendarMonthKey.slice(5, 7)) - 1, 1).toLocaleDateString("en-GB", { month: "long", year: "numeric" }) : "Calendar"}</h3><button type="button" onClick={() => moveCalendarMonth(1)} className="rounded-lg border border-[#c6dfdc] px-3 py-2 text-sm" aria-label="Next month">→</button></div>
               <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-semibold uppercase tracking-wide text-[#748b8d] sm:gap-2">{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day) => <span key={day} className="py-2">{day}</span>)}</div>
               <div className="grid grid-cols-7 gap-1 sm:gap-2">{calendarCells.map((day, index) => {
-                const dayBookings = day ? bookings.filter((booking) => booking.preferred_date === day) : [];
+                const dayBookings = day ? filteredBookings.filter((booking) => booking.preferred_date === day) : [];
                 const selected = day === calendarSelectedDate;
                 return day ? <button key={day} type="button" onClick={() => setCalendarSelectedDate(day)} aria-pressed={selected} className={`min-h-16 rounded-lg border p-1.5 text-left sm:min-h-20 sm:p-2 ${selected ? "border-[#1499a2] bg-[#e5f7f5] ring-1 ring-[#1499a2]" : "border-[#edf2ef] hover:border-[#9ecfcd]"}`}><span className="text-xs font-semibold">{Number(day.slice(8, 10))}</span>{dayBookings.length > 0 && <span className="mt-1 block rounded bg-white/80 px-1 py-0.5 text-[9px] leading-4 text-[#155e62] sm:text-[10px]">{dayBookings.length} {dayBookings.length === 1 ? "booking" : "bookings"}</span>}</button> : <span key={`empty-${index}`} className="min-h-16 sm:min-h-20" />;
               })}</div>
@@ -576,11 +589,11 @@ export default function AdminPage() {
             {bookingsMessage && <p role="status" className="mx-6 mt-5 rounded-lg bg-[#fff7e5] p-3 text-sm leading-5 text-[#765e2c] sm:mx-8">{bookingsMessage}</p>}
             {bookingsLoading && bookings.length === 0 ? <p className="px-6 py-10 text-center text-sm text-[#748b8d]">Loading booking requests…</p> : bookings.length === 0 ? <div className="px-6 py-12 text-center"><h3 className="font-serif text-xl">No booking requests yet</h3><p className="mt-2 text-sm text-[#748b8d]">New customer requests will appear here.</p></div> : visibleBookings.length === 0 ? <div className="px-6 py-10 text-center text-sm text-[#748b8d]">No requests on this day.</div> : (
               <div className="divide-y divide-[#e5f0ef]">
-                {visibleBookings.map((booking) => <article key={booking.id} className="grid gap-4 px-6 py-6 sm:px-8 lg:grid-cols-[1fr_1fr_auto] lg:items-start">
+                {visibleBookings.map((booking) => <article key={booking.id} className={`grid gap-4 px-6 py-6 sm:px-8 lg:grid-cols-[1fr_1fr_auto] lg:items-start ${booking.is_test ? "bg-[#fffaf0]" : ""}`}>
                   <div>
-                    <div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold">{booking.customer_name}</h3><span className="rounded-full bg-[#effbfa] px-2.5 py-1 text-[11px] font-semibold capitalize text-[#1a747a]">{booking.status}</span></div>
+                    <div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold">{booking.customer_name}</h3><span className="rounded-full bg-[#effbfa] px-2.5 py-1 text-[11px] font-semibold capitalize text-[#1a747a]">{booking.status}</span>{booking.is_test && <span className="rounded-full bg-[#f4e5c6] px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-[#765e2c]">Test request · no real payment</span>}<button type="button" onClick={() => void toggleTestBooking(booking)} className="text-xs font-semibold text-[#147e86] underline underline-offset-2">{booking.is_test ? "Mark as regular request" : "Mark as test"}</button></div>
                     <a className="mt-2 block break-all text-sm text-[#147e86] underline underline-offset-2" href={`mailto:${booking.customer_email}`}>{booking.customer_email}</a>
-                    {booking.customer_phone && <p className="mt-1 text-sm text-[#587276]">Phone: {booking.customer_phone}</p>}
+                    {booking.customer_phone && <p className="mt-1 text-sm text-[#587276]">Phone: <a className="font-medium text-[#147e86] underline underline-offset-2" href={`tel:${booking.customer_phone}`}>{booking.customer_phone}</a></p>}
                     {booking.customer_whatsapp && <p className="mt-1 text-sm text-[#587276]">WhatsApp: {booking.customer_whatsapp}</p>}
                     <p className="mt-3 text-xs text-[#748b8d]">Sent {new Date(booking.created_at).toLocaleString("en-GB")}</p>
                   </div>

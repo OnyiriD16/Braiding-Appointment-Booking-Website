@@ -9,6 +9,7 @@ type BookingSummary = {
   estimatedPrice: number | null;
   status: "pending" | "confirmed" | "declined" | "cancelled";
   depositStatus: "not_requested" | "unpaid" | "paid" | "expired";
+  rescheduleCount: number;
 };
 
 const statusCopy: Record<BookingSummary["status"], string> = {
@@ -23,11 +24,18 @@ function formatDate(value: string) {
   return Number.isNaN(date.valueOf()) ? value : date.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 }
 
+function monthEnd(value: string) {
+  const [year, month] = value.split("-").map(Number);
+  return `${value.slice(0, 7)}-${String(new Date(year, month, 0).getDate()).padStart(2, "0")}`;
+}
+
 export default function CustomerBooking({ token, paymentReturn }: { token: string; paymentReturn: string }) {
   const [booking, setBooking] = useState<BookingSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [newDate, setNewDate] = useState("");
+  const [newTime, setNewTime] = useState("");
 
   const refresh = useCallback(async (showFeedback = false) => {
     if (!token) {
@@ -89,6 +97,23 @@ export default function CustomerBooking({ token, paymentReturn }: { token: strin
     }
   }
 
+  async function changeBooking(action: "cancel" | "reschedule") {
+    setBusy(true);
+    setMessage("");
+    try {
+      const response = await fetch("/api/customer-booking", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token, action, date: newDate, time: newTime }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || "Could not update this booking.");
+      setMessage(action === "cancel" ? "Your request has been cancelled." : "Your new time has been sent for confirmation.");
+      await refresh();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not update this booking.");
+    } finally { setBusy(false); }
+  }
+
   return <main className="min-h-screen bg-[#effbfa] px-4 py-10 text-[#17383b] sm:px-8">
     <div className="mx-auto max-w-xl">
       <header className="border-b border-[#d4e9e7] pb-5">
@@ -110,6 +135,17 @@ export default function CustomerBooking({ token, paymentReturn }: { token: strin
             {booking.estimatedPrice !== null && <div className="flex justify-between gap-4"><dt className="text-[#748b8d]">Estimated service price</dt><dd className="font-medium">£{booking.estimatedPrice}</dd></div>}
           </dl>
           {booking.status === "pending" && <p className="mt-5 rounded-xl bg-[#f5faf9] p-4 text-sm leading-6 text-[#587276]">Your request is waiting for review. The deposit option will appear here after the appointment is confirmed.</p>}
+          {(booking.status === "pending" || booking.status === "confirmed") && <div className="mt-5 rounded-xl border border-[#c6dfdc] bg-white p-4">
+            <h3 className="font-semibold">Change this request</h3>
+            <p className="mt-1 text-sm leading-5 text-[#587276]">You can reschedule up to twice, within the same month and at least seven days ahead. A changed time returns to pending for review.</p>
+            {booking.rescheduleCount < 2 && <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <label className="text-sm">New date<input type="date" value={newDate} min={`${booking.date.slice(0, 7)}-01`} max={monthEnd(booking.date)} onChange={(event) => setNewDate(event.target.value)} className="mt-1 w-full rounded-lg border border-[#c6dfdc] px-3 py-2" /></label>
+              <label className="text-sm">New time<select value={newTime} onChange={(event) => setNewTime(event.target.value)} className="mt-1 w-full rounded-lg border border-[#c6dfdc] px-3 py-2"><option value="">Choose a time</option>{Array.from({ length: 12 }, (_, index) => `${String(index + 8).padStart(2, "0")}:00`).map((time) => <option key={time} value={time}>{time}</option>)}</select></label>
+              <button type="button" disabled={busy || !newDate || !newTime} onClick={() => void changeBooking("reschedule")} className="rounded-lg bg-[#1499a2] px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50 sm:col-span-2">{busy ? "Updating…" : "Request this new time"}</button>
+            </div>}
+            <p className="mt-3 text-xs text-[#748b8d]">Confirmed appointments can be changed online up to 48 hours before the appointment. Closer changes need direct contact.</p>
+            <button type="button" disabled={busy} onClick={() => { if (window.confirm("Cancel this appointment request?")) void changeBooking("cancel"); }} className="mt-3 rounded-lg border border-[#dfb7ad] px-4 py-2 text-sm font-semibold text-[#8e4434] disabled:opacity-50">Cancel request</button>
+          </div>}
           {booking.status === "confirmed" && <div className="mt-5 rounded-xl border border-[#c6dfdc] bg-[#f5faf9] p-4">
             <p className="text-xs font-bold uppercase tracking-wide text-[#155e62]">Deposit · Stripe Sandbox</p>
             <p className="mt-2 text-sm leading-6 text-[#587276]">This checkout is for testing only. It cannot charge real money.</p>

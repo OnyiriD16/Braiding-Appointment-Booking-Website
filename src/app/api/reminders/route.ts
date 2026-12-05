@@ -11,12 +11,15 @@ function matchesSecret(provided: string | null, expected: string) {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-function tomorrowInLondon() {
+function londonClock(now = new Date()) {
   const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit",
-  }).formatToParts(new Date());
+    timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23",
+  }).formatToParts(now);
   const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-  return new Date(Date.UTC(Number(values.year), Number(values.month) - 1, Number(values.day) + 1)).toISOString().slice(0, 10);
+  return {
+    hour: Number(values.hour),
+    tomorrow: new Date(Date.UTC(Number(values.year), Number(values.month) - 1, Number(values.day) + 1)).toISOString().slice(0, 10),
+  };
 }
 
 export async function GET(request: Request) {
@@ -25,12 +28,14 @@ export async function GET(request: Request) {
   if (!matchesSecret(request.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? null, expectedSecret)) {
     return Response.json({ error: "Not authorised." }, { status: 401 });
   }
+  const clock = londonClock();
+  if (clock.hour !== 9) return Response.json({ ok: true, skipped: true, reason: "Reminders run at 9 a.m. UK local time." });
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !serviceKey) return Response.json({ error: "Reminder database access is not configured." }, { status: 503 });
 
   const supabase = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
-  const date = tomorrowInLondon();
+  const date = clock.tomorrow;
   const { data: bookings, error } = await supabase.from("zeina_booking_requests")
     .select("id, customer_email, customer_phone, notify_email, notify_sms, service, preferred_date, preferred_time")
     .eq("status", "confirmed").eq("preferred_date", date);

@@ -73,6 +73,7 @@ export default function AdminPage() {
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [passwordSaving, setPasswordSaving] = useState(false);
+  const [passwordStepDone, setPasswordStepDone] = useState(false);
   const [passwordMessage, setPasswordMessage] = useState("");
   const [sessionEmail, setSessionEmail] = useState("");
   const [mfaRequired, setMfaRequired] = useState(false);
@@ -258,6 +259,7 @@ export default function AdminPage() {
       }
       setNewPassword("");
       setConfirmPassword("");
+      setPasswordStepDone(true);
       setPasswordMessage("Admin password saved. You can use it the next time you sign in.");
     } catch {
       setPasswordMessage("Could not save the password. Check your connection and try again.");
@@ -478,26 +480,49 @@ export default function AdminPage() {
           </section>
         ) : (
           <div className="mt-9 space-y-6">
+          {mfaFactorId ? <section className="rounded-2xl border border-[#d4e9e7] bg-white p-5 shadow-sm sm:p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div><p className="text-xs font-bold uppercase tracking-[.16em] text-[#1499a2]">Account security</p><p className="mt-1 text-sm text-[#315c5e]">Authenticator verified · required at each sign-in</p></div>
+              <span className="rounded-full bg-[#e8f5ed] px-3 py-1.5 text-xs font-semibold text-[#376548]">Protected</span>
+            </div>
+            <details className="mt-4 border-t border-[#e5f0ef] pt-3">
+              <summary className="cursor-pointer text-sm font-semibold text-[#315c5e]">Change admin password</summary>
+              <p className="mt-3 text-sm leading-6 text-[#587276]">Leave these fields alone unless you want to change your password.</p>
+              <form onSubmit={saveAdminPassword} className="mt-4 grid gap-4 sm:grid-cols-2">
+                <label className="block text-sm font-medium">New password
+                  <input type="password" autoComplete="new-password" minLength={12} required value={newPassword} onChange={(event) => setNewPassword(event.target.value)} className="mt-2 w-full rounded-lg border border-[#d4e9e7] px-3 py-3 outline-none focus:border-[#1499a2]" />
+                </label>
+                <label className="block text-sm font-medium">Confirm new password
+                  <input type="password" autoComplete="new-password" minLength={12} required value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} className="mt-2 w-full rounded-lg border border-[#d4e9e7] px-3 py-3 outline-none focus:border-[#1499a2]" />
+                </label>
+                <button type="submit" disabled={passwordSaving} className="rounded-lg bg-[#1499a2] px-5 py-3 font-semibold text-white disabled:opacity-50 sm:col-span-2 sm:justify-self-start">{passwordSaving ? "Saving password…" : "Save new password"}</button>
+              </form>
+              {passwordMessage && <p role="status" className="mt-4 rounded-lg bg-[#effbfa] p-3 text-sm leading-5 text-[#315c5e]">{passwordMessage}</p>}
+            </details>
+          </section> : <>
           <section className="rounded-2xl border border-[#d4e9e7] bg-white p-6 shadow-sm sm:p-8">
-            <p className="text-xs font-bold uppercase tracking-[.16em] text-[#1499a2]">Account security</p>
-            <h2 className="mt-2 font-serif text-2xl">Create or update admin password</h2>
-            <p className="mt-2 max-w-2xl text-sm leading-6 text-[#587276]">You are signed in as the authorised admin. Choose a password of at least 12 characters. Your password is stored and checked by Supabase Auth.</p>
-            <form onSubmit={saveAdminPassword} className="mt-5 grid gap-4 sm:grid-cols-2">
-              <label className="block text-sm font-medium">New password
-                <input type="password" autoComplete="new-password" minLength={12} required value={newPassword} onChange={(event) => setNewPassword(event.target.value)} className="mt-2 w-full rounded-lg border border-[#d4e9e7] px-3 py-3 outline-none focus:border-[#1499a2]" />
-              </label>
-              <label className="block text-sm font-medium">Confirm new password
-                <input type="password" autoComplete="new-password" minLength={12} required value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} className="mt-2 w-full rounded-lg border border-[#d4e9e7] px-3 py-3 outline-none focus:border-[#1499a2]" />
-              </label>
-              <button type="submit" disabled={passwordSaving} className="rounded-lg bg-[#1499a2] px-5 py-3 font-semibold text-white disabled:opacity-50 sm:col-span-2 sm:justify-self-start">{passwordSaving ? "Saving password…" : "Save admin password"}</button>
-            </form>
+            <p className="text-xs font-bold uppercase tracking-[.16em] text-[#1499a2]">Account setup · step 1 of 2</p>
+            <h2 className="mt-2 font-serif text-2xl">{passwordStepDone ? "Password step complete" : "Set your admin password"}</h2>
+            {passwordStepDone ? <p className="mt-2 text-sm leading-6 text-[#587276]">Next, connect your authenticator app in step 2.</p> : <>
+              <p className="mt-2 max-w-2xl text-sm leading-6 text-[#587276]">Choose a password of at least 12 characters. If you already set one, continue to step 2 below.</p>
+              <form onSubmit={saveAdminPassword} className="mt-5 grid gap-4 sm:grid-cols-2">
+                <label className="block text-sm font-medium">New password
+                  <input type="password" autoComplete="new-password" minLength={12} required value={newPassword} onChange={(event) => setNewPassword(event.target.value)} className="mt-2 w-full rounded-lg border border-[#d4e9e7] px-3 py-3 outline-none focus:border-[#1499a2]" />
+                </label>
+                <label className="block text-sm font-medium">Confirm new password
+                  <input type="password" autoComplete="new-password" minLength={12} required value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} className="mt-2 w-full rounded-lg border border-[#d4e9e7] px-3 py-3 outline-none focus:border-[#1499a2]" />
+                </label>
+                <button type="submit" disabled={passwordSaving} className="rounded-lg bg-[#1499a2] px-5 py-3 font-semibold text-white disabled:opacity-50 sm:col-span-2 sm:justify-self-start">{passwordSaving ? "Saving password…" : "Save admin password"}</button>
+              </form>
+              <button type="button" onClick={() => setPasswordStepDone(true)} className="mt-4 text-sm font-semibold text-[#147e86] underline underline-offset-2">I already set my password — continue</button>
+            </>}
             {passwordMessage && <p role="status" className="mt-4 rounded-lg bg-[#effbfa] p-3 text-sm leading-5 text-[#315c5e]">{passwordMessage}</p>}
           </section>
           <section className="rounded-2xl border border-[#d4e9e7] bg-white p-6 shadow-sm sm:p-8">
-            <p className="text-xs font-bold uppercase tracking-[.16em] text-[#1499a2]">Two-step sign-in</p>
+            <p className="text-xs font-bold uppercase tracking-[.16em] text-[#1499a2]">Account setup · step 2 of 2</p>
             <h2 className="mt-2 font-serif text-2xl">Authenticator app</h2>
-            {mfaFactorId ? <p className="mt-2 text-sm leading-6 text-[#587276]">An authenticator app is verified for this admin account. A fresh code is required at sign-in.</p> : <>
-              <p className="mt-2 max-w-2xl text-sm leading-6 text-[#587276]">Add an authenticator app such as Microsoft Authenticator, Google Authenticator, or 1Password. You will need its rotating code at each admin sign-in.</p>
+            {!passwordStepDone ? <p className="mt-2 text-sm leading-6 text-[#587276]">Complete step 1 above, or choose “I already set my password — continue,” then connect your authenticator.</p> : <>
+              <p className="mt-2 max-w-2xl text-sm leading-6 text-[#587276]">Use Microsoft Authenticator, Google Authenticator, or 1Password. You will need its rotating code at each sign-in.</p>
               {!mfaEnrollment ? <button type="button" onClick={beginMfaEnrollment} disabled={mfaBusy} className="mt-5 rounded-lg bg-[#1499a2] px-5 py-3 font-semibold text-white disabled:opacity-50">{mfaBusy ? "Starting setup…" : "Set up authenticator app"}</button> : <form onSubmit={verifyMfaEnrollment} className="mt-5 space-y-4">
                 <div className="flex flex-wrap items-center gap-5 rounded-xl bg-[#f5faf9] p-4">
                   <img src={mfaEnrollment.qrCode} alt="Authenticator setup QR code" width={164} height={164} className="rounded-lg border border-[#d4e9e7] bg-white p-2" />
@@ -511,6 +536,7 @@ export default function AdminPage() {
             </>}
             {mfaMessage && !mfaRequired && <p role="status" className="mt-4 rounded-lg bg-[#effbfa] p-3 text-sm leading-5 text-[#315c5e]">{mfaMessage}</p>}
           </section>
+          </>}
           {mfaFactorId ? <>
           <section className="rounded-2xl border border-[#d4e9e7] bg-white p-6 shadow-sm sm:p-8">
             <div className="flex flex-wrap items-start justify-between gap-4">

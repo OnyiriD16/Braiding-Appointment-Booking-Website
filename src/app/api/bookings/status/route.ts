@@ -25,7 +25,8 @@ export async function POST(request: Request) {
   if (authError || authData.user?.email?.toLowerCase() !== ADMIN_EMAIL) {
     return Response.json({ error: "This admin account is not authorised to update bookings." }, { status: 403 });
   }
-  const { data: assurance } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+  const { data: assurance, error: assuranceError } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel(token);
+  if (assuranceError) return Response.json({ error: "Could not verify your admin security level. Sign in again and enter your current authenticator code." }, { status: 403 });
   if (assurance?.currentLevel !== "aal2") return Response.json({ error: "Verify your authenticator code before updating bookings." }, { status: 403 });
 
   const { data: booking, error: readError } = await supabase.from("zeina_booking_requests")

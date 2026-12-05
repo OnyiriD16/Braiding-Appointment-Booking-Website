@@ -16,7 +16,8 @@ async function getAdminClient(request: Request) {
   });
   const { data, error } = await supabase.auth.getUser(token);
   if (error || data.user?.email?.toLowerCase() !== ADMIN_EMAIL) return { error: "This admin account is not authorised.", status: 403 as const };
-  const { data: assurance } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+  const { data: assurance, error: assuranceError } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel(token);
+  if (assuranceError) return { error: "Could not verify your admin security level. Sign in again and enter your current authenticator code.", status: 403 as const };
   if (assurance?.currentLevel !== "aal2") return { error: "Verify your authenticator code before managing deposits.", status: 403 as const };
   return { supabase, status: 200 as const };
 }

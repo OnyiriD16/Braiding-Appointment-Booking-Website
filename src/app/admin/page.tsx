@@ -397,7 +397,7 @@ export default function AdminPage() {
     }
   }
 
-  async function manageTestDeposit(bookingId: string, action: "create" | "refresh") {
+  async function manageTestDeposit(bookingId: string) {
     if (!supabase || !sessionEmail) return;
     setUpdatingDeposit(bookingId);
     setBookingsMessage("");
@@ -407,7 +407,7 @@ export default function AdminPage() {
       const response = await fetch("/api/bookings/deposit", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${data.session.access_token}` },
-        body: JSON.stringify({ bookingId, action }),
+        body: JSON.stringify({ bookingId, action: "refresh" }),
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || "Could not manage the test deposit.");
@@ -417,7 +417,7 @@ export default function AdminPage() {
         stripe_checkout_url: result.checkoutUrl || booking.stripe_checkout_url,
         stripe_checkout_session_id: result.sessionId || booking.stripe_checkout_session_id,
       } : booking));
-      setBookingsMessage(action === "create" ? "Stripe test deposit link created. It cannot collect real money." : `Stripe test payment status: ${result.depositStatus}.`);
+      setBookingsMessage(`Stripe Sandbox payment status: ${result.depositStatus}.`);
     } catch (error) {
       setBookingsMessage(error instanceof Error ? error.message : "Could not manage the test deposit.");
     } finally {
@@ -590,12 +590,10 @@ export default function AdminPage() {
                     <p>Estimated price: {booking.estimated_price == null ? "to confirm" : `£${booking.estimated_price}`}</p>
                     {booking.status === "confirmed" && <div className="mt-3 rounded-lg border border-[#c6dfdc] bg-[#f7faf9] p-3">
                       <p className="text-xs font-bold uppercase tracking-wide text-[#155e62]">Stripe deposit · test mode only</p>
-                      <p className="mt-1 text-xs text-[#587276]">No real charge or payout. Use this to test Checkout only; live deposits must use Zeina’s own Stripe account.</p>
+                      <p className="mt-1 text-xs text-[#587276]">Sandbox only: no real charge or payout. Customers open their private booking page to test checkout after confirmation.</p>
                       <p className="mt-2 text-sm font-semibold capitalize">Status: {(booking.deposit_status ?? "not_requested").replaceAll("_", " ")}</p>
                       <div className="mt-2 flex flex-wrap gap-2">
-                        <button type="button" onClick={() => void manageTestDeposit(booking.id, "create")} disabled={updatingDeposit === booking.id} className="rounded-lg bg-[#1499a2] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">{updatingDeposit === booking.id ? "Working…" : "Create test deposit link"}</button>
-                        {booking.stripe_checkout_session_id && <button type="button" onClick={() => void manageTestDeposit(booking.id, "refresh")} disabled={updatingDeposit === booking.id} className="rounded-lg border border-[#c6dfdc] px-3 py-2 text-xs disabled:opacity-50">Refresh test status</button>}
-                        {booking.stripe_checkout_url && <a href={booking.stripe_checkout_url} target="_blank" rel="noreferrer" className="rounded-lg border border-[#c6dfdc] px-3 py-2 text-xs underline">Open test Checkout</a>}
+                        {booking.stripe_checkout_session_id && <button type="button" onClick={() => void manageTestDeposit(booking.id)} disabled={updatingDeposit === booking.id} className="rounded-lg border border-[#c6dfdc] px-3 py-2 text-xs disabled:opacity-50">{updatingDeposit === booking.id ? "Checking…" : "Refresh test status"}</button>}
                       </div>
                     </div>}
                     {booking.addons?.length > 0 && <p>Add-ons: {booking.addons.join(", ")}</p>}

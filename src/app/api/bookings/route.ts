@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { createCustomerBookingToken } from "@/lib/customer-booking-token";
 
 export const dynamic = "force-dynamic";
 
@@ -30,7 +31,7 @@ const cleanText = (value: unknown, max: number): string | null => {
 
 export async function POST(request: Request) {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key) {
     return Response.json({ error: "Booking requests are not configured yet." }, { status: 503 });
   }
@@ -71,7 +72,10 @@ export async function POST(request: Request) {
     return Response.json({ error: "Enter a phone number before opting into text updates." }, { status: 400 });
   }
 
-  const { error } = await supabase.from("zeina_booking_requests").insert({
+  const linkSecret = process.env.BOOKING_LINK_SECRET ?? process.env.CRON_SECRET;
+  if (!linkSecret) return Response.json({ error: "Private booking links are not configured yet." }, { status: 503 });
+
+  const { data: savedBooking, error } = await supabase.from("zeina_booking_requests").insert({
     customer_name: name,
     customer_email: email,
     customer_phone: customerPhone,
@@ -91,11 +95,15 @@ export async function POST(request: Request) {
     notify_sms: notifySms,
     sms_consent_at: notifySms ? new Date().toISOString() : null,
     status: "pending",
-  });
+  }).select("id").single();
 
   if (error) {
     console.error("Booking request could not be saved:", error.message);
     return Response.json({ error: "We couldn’t save your request just now. Please try again." }, { status: 503 });
   }
-  return Response.json({ ok: true }, { status: 201 });
+  const token = createCustomerBookingToken(savedBooking.id);
+  if (!token) return Response.json({ error: "The private booking link could not be created." }, { status: 503 });
+  const customerUrl = new URL("/customer-booking", request.url);
+  customerUrl.searchParams.set("token", token);
+  return Response.json({ ok: true, customerUrl: customerUrl.toString() }, { status: 201 });
 }

@@ -147,6 +147,12 @@ export default function CustomerBooking({ token, paymentReturn }: { token: strin
             <button type="button" disabled={busy} onClick={() => { if (window.confirm("Cancel this appointment request?")) void changeBooking("cancel"); }} className="mt-3 rounded-lg border border-[#dfb7ad] px-4 py-2 text-sm font-semibold text-[#8e4434] disabled:opacity-50">Cancel request</button>
           </div>}
           {booking.status === "confirmed" && <div className="mt-5 rounded-xl border border-[#c6dfdc] bg-[#f5faf9] p-4">
+            <p className="text-xs font-bold uppercase tracking-wide text-[#155e62]">Calendar</p>
+            <p className="mt-2 text-sm leading-6 text-[#587276]">Add this confirmed appointment to Google Calendar, Apple Calendar, Outlook, or another calendar app.</p>
+            <a href={`/api/customer-booking/calendar?token=${encodeURIComponent(token)}`} download="braids-by-zeina-appointment.ics" className="mt-3 inline-block rounded-lg border border-[#c6dfdc] bg-white px-4 py-2.5 text-sm font-semibold text-[#147e86]">Add to calendar</a>
+            <p className="mt-2 text-xs leading-5 text-[#748b8d]">The event uses an estimated one-hour block until service durations are confirmed.</p>
+          </div>}
+          {booking.status === "confirmed" && <div className="mt-5 rounded-xl border border-[#c6dfdc] bg-[#f5faf9] p-4">
             <p className="text-xs font-bold uppercase tracking-wide text-[#155e62]">Deposit · Stripe Sandbox</p>
             <p className="mt-2 text-sm leading-6 text-[#587276]">This checkout is for testing only. It cannot charge real money.</p>
             <p className="mt-3 text-sm font-semibold capitalize">Status: {booking.depositStatus.replaceAll("_", " ")}</p>

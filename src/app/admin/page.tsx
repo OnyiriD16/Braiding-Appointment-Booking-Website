@@ -99,6 +99,9 @@ export default function AdminPage() {
   const [saving, setSaving] = useState(false);
   const [sendingLink, setSendingLink] = useState(false);
   const [message, setMessage] = useState("");
+  const [calendarFeedUrl, setCalendarFeedUrl] = useState("");
+  const [calendarFeedBusy, setCalendarFeedBusy] = useState(false);
+  const [calendarFeedMessage, setCalendarFeedMessage] = useState("");
 
   const loadSchedule = useCallback(async () => {
     if (!supabase) {
@@ -374,6 +377,33 @@ export default function AdminPage() {
     setSaving(false);
   }
 
+  async function createCalendarFeedLink() {
+    if (!supabase) return;
+    setCalendarFeedBusy(true);
+    setCalendarFeedMessage("");
+    try {
+      const { data } = await supabase.auth.getSession();
+      if (!data.session?.access_token) throw new Error("Sign in again to create the calendar link.");
+      const response = await fetch("/api/calendar/admin-link", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${data.session.access_token}` },
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || typeof result.calendarUrl !== "string") throw new Error(result.error || "Could not create the calendar link.");
+      setCalendarFeedUrl(result.calendarUrl);
+      try {
+        await navigator.clipboard.writeText(result.calendarUrl);
+        setCalendarFeedMessage("Private calendar link copied. Add it to Google Calendar, Apple Calendar, or Outlook as a subscription.");
+      } catch {
+        setCalendarFeedMessage("Private calendar link ready. Copy it into Google Calendar, Apple Calendar, or Outlook as a subscription.");
+      }
+    } catch (error) {
+      setCalendarFeedMessage(error instanceof Error ? error.message : "Could not create the calendar link.");
+    } finally {
+      setCalendarFeedBusy(false);
+    }
+  }
+
   async function updateBookingStatus(id: string, status: BookingStatus) {
     if (!supabase || !sessionEmail) return;
     setUpdatingBooking(id);
@@ -570,6 +600,15 @@ export default function AdminPage() {
             </div>
             {message && <p role="status" className="mt-4 rounded-lg bg-[#effbfa] p-3 text-sm leading-5 text-[#315c5e]">{message}</p>}
             <div className="mt-8 border-t border-[#e5f0ef] pt-5 text-xs leading-5 text-[#748b8d]">Customer booking details are visible only to this signed-in admin account.</div>
+          </section>
+          <section className="mt-6 rounded-2xl border border-[#d4e9e7] bg-white p-6 shadow-sm sm:p-8">
+            <p className="text-xs font-bold uppercase tracking-[.16em] text-[#1499a2]">Calendar connection</p>
+            <h2 className="mt-2 font-serif text-2xl">Sync confirmed appointments</h2>
+            <p className="mt-2 max-w-2xl text-sm leading-6 text-[#587276]">Create a private subscription link for Google Calendar, Apple Calendar, or Outlook. It includes confirmed appointments only, excludes test requests, and leaves out customer contact details. Calendar apps refresh subscriptions periodically.</p>
+            <button type="button" onClick={() => void createCalendarFeedLink()} disabled={calendarFeedBusy} className="mt-5 rounded-lg bg-[#1499a2] px-5 py-3 font-semibold text-white disabled:opacity-50">{calendarFeedBusy ? "Creating link…" : "Create private calendar link"}</button>
+            {calendarFeedUrl && <label className="mt-4 block text-sm font-medium text-[#315c5e]">Calendar subscription URL<input readOnly value={calendarFeedUrl} onFocus={(event) => event.currentTarget.select()} className="mt-1 w-full rounded-lg border border-[#c6dfdc] px-3 py-2 text-xs font-normal text-[#587276]" /></label>}
+            {calendarFeedMessage && <p role="status" className="mt-3 rounded-lg bg-[#effbfa] p-3 text-sm leading-5 text-[#315c5e]">{calendarFeedMessage}</p>}
+            <p className="mt-3 text-xs leading-5 text-[#748b8d]">Calendar entries use an estimated one-hour block until service durations are confirmed. Keep the subscription URL private; anyone with it can see confirmed appointment names, services, and times.</p>
           </section>
           <section className="overflow-hidden rounded-2xl border border-[#d4e9e7] bg-white shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#e5f0ef] px-6 py-5 sm:px-8">

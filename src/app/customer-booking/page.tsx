@@ -7,8 +7,8 @@ export const metadata: Metadata = { robots: { index: false, follow: false }, ref
 export default async function CustomerBookingPage({
   searchParams,
 }: {
-  searchParams: Promise<{ token?: string; payment?: string }>;
+  searchParams: Promise<{ token?: string }>;
 }) {
-  const { token = "", payment = "" } = await searchParams;
-  return <CustomerBooking token={token} paymentReturn={payment} />;
+  const { token = "" } = await searchParams;
+  return <CustomerBooking token={token} />;
 }

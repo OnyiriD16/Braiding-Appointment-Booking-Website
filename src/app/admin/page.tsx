@@ -27,10 +27,6 @@ type BookingRequest = {
   preferred_time: string;
   notes: string | null;
   status: BookingStatus;
-  is_test: boolean;
-  deposit_status?: "not_requested" | "unpaid" | "paid" | "expired";
-  stripe_checkout_session_id?: string | null;
-  stripe_checkout_url?: string | null;
   created_at: string;
 };
 type MfaEnrollment = { id: string; qrCode: string; secret: string };
@@ -87,14 +83,12 @@ export default function AdminPage() {
   const [bookings, setBookings] = useState<BookingRequest[]>([]);
   const [notificationLogs, setNotificationLogs] = useState<NotificationLog[]>([]);
   const [appointmentView, setAppointmentView] = useState<"list" | "calendar">("list");
-  const [showTestBookings, setShowTestBookings] = useState(false);
   const [calendarMonthKey, setCalendarMonthKey] = useState("");
   const [calendarSelectedDate, setCalendarSelectedDate] = useState("");
   const calendarInitialized = useRef(false);
   const [bookingsLoading, setBookingsLoading] = useState(false);
   const [bookingsMessage, setBookingsMessage] = useState("");
   const [updatingBooking, setUpdatingBooking] = useState("");
-  const [updatingDeposit, setUpdatingDeposit] = useState("");
   const [loading, setLoading] = useState(() => Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY));
   const [saving, setSaving] = useState(false);
   const [sendingLink, setSendingLink] = useState(false);
@@ -122,7 +116,7 @@ export default function AdminPage() {
     if (!supabase) return;
     setBookingsLoading(true);
     const [bookingResult, logResult] = await Promise.all([
-      supabase.from("zeina_booking_requests").select("*").order("created_at", { ascending: false }),
+      supabase.from("zeina_booking_requests").select("*").eq("is_test", false).order("created_at", { ascending: false }),
       supabase.from("zeina_booking_notification_logs").select("*").order("created_at", { ascending: false }).limit(200),
     ]);
     if (bookingResult.error) {
@@ -429,44 +423,6 @@ export default function AdminPage() {
     }
   }
 
-  async function toggleTestBooking(booking: BookingRequest) {
-    if (!supabase || !sessionEmail) return;
-    const { error } = await supabase.from("zeina_booking_requests").update({ is_test: !booking.is_test }).eq("id", booking.id);
-    if (error) setBookingsMessage("Could not change the test label. Apply the latest booking reliability migration in Supabase first.");
-    else {
-      setBookings((current) => current.map((item) => item.id === booking.id ? { ...item, is_test: !booking.is_test } : item));
-      setBookingsMessage(booking.is_test ? "Request moved back into the regular appointment list." : "Request marked as a test and separated from regular appointments.");
-    }
-  }
-
-  async function manageTestDeposit(bookingId: string) {
-    if (!supabase || !sessionEmail) return;
-    setUpdatingDeposit(bookingId);
-    setBookingsMessage("");
-    try {
-      const { data } = await supabase.auth.getSession();
-      if (!data.session?.access_token) throw new Error("Sign in again to manage this deposit.");
-      const response = await fetch("/api/bookings/deposit", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${data.session.access_token}` },
-        body: JSON.stringify({ bookingId, action: "refresh" }),
-      });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.error || "Could not manage the test deposit.");
-      setBookings((current) => current.map((booking) => booking.id === bookingId ? {
-        ...booking,
-        deposit_status: result.depositStatus,
-        stripe_checkout_url: result.checkoutUrl || booking.stripe_checkout_url,
-        stripe_checkout_session_id: result.sessionId || booking.stripe_checkout_session_id,
-      } : booking));
-      setBookingsMessage(`Stripe Sandbox payment status: ${result.depositStatus}.`);
-    } catch (error) {
-      setBookingsMessage(error instanceof Error ? error.message : "Could not manage the test deposit.");
-    } finally {
-      setUpdatingDeposit("");
-    }
-  }
-
   async function signOut() {
     await supabase?.auth.signOut();
     setSessionEmail("");
@@ -475,7 +431,7 @@ export default function AdminPage() {
   }
 
   const calendarCells = calendarMonthKey ? makeCalendarCells(calendarMonthKey) : [];
-  const filteredBookings = bookings.filter((booking) => showTestBookings || !booking.is_test);
+  const filteredBookings = bookings;
   const bookingsForSelectedDate = filteredBookings.filter((booking) => booking.preferred_date === calendarSelectedDate);
   const visibleBookings = appointmentView === "calendar" ? bookingsForSelectedDate : filteredBookings;
 
@@ -604,7 +560,7 @@ export default function AdminPage() {
           <section className="mt-6 rounded-2xl border border-[#d4e9e7] bg-white p-6 shadow-sm sm:p-8">
             <p className="text-xs font-bold uppercase tracking-[.16em] text-[#1499a2]">Calendar connection</p>
             <h2 className="mt-2 font-serif text-2xl">Sync confirmed appointments</h2>
-            <p className="mt-2 max-w-2xl text-sm leading-6 text-[#587276]">Create a private subscription link for Google Calendar, Apple Calendar, or Outlook. It includes confirmed appointments only, excludes test requests, and leaves out customer contact details. Calendar apps refresh subscriptions periodically.</p>
+            <p className="mt-2 max-w-2xl text-sm leading-6 text-[#587276]">Create a private subscription link for Google Calendar, Apple Calendar, or Outlook. It includes confirmed appointments only and leaves out customer contact details. Calendar apps refresh subscriptions periodically.</p>
             <button type="button" onClick={() => void createCalendarFeedLink()} disabled={calendarFeedBusy} className="mt-5 rounded-lg bg-[#1499a2] px-5 py-3 font-semibold text-white disabled:opacity-50">{calendarFeedBusy ? "Creating link…" : "Create private calendar link"}</button>
             {calendarFeedUrl && <label className="mt-4 block text-sm font-medium text-[#315c5e]">Calendar subscription URL<input readOnly value={calendarFeedUrl} onFocus={(event) => event.currentTarget.select()} className="mt-1 w-full rounded-lg border border-[#c6dfdc] px-3 py-2 text-xs font-normal text-[#587276]" /></label>}
             {calendarFeedMessage && <p role="status" className="mt-3 rounded-lg bg-[#effbfa] p-3 text-sm leading-5 text-[#315c5e]">{calendarFeedMessage}</p>}
@@ -613,7 +569,7 @@ export default function AdminPage() {
           <section className="overflow-hidden rounded-2xl border border-[#d4e9e7] bg-white shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#e5f0ef] px-6 py-5 sm:px-8">
               <div><p className="text-xs font-bold uppercase tracking-[.16em] text-[#1499a2]">Customer requests</p><h2 className="mt-1 font-serif text-2xl">Appointments</h2><p className="mt-1 text-sm text-[#587276]">Requests are not confirmed appointments until Zeina agrees the time with the customer.</p></div>
-              <div className="flex flex-wrap items-center gap-2"><span className="rounded-full bg-[#effbfa] px-3 py-2 text-xs font-semibold text-[#1a747a]">{filteredBookings.length} {filteredBookings.length === 1 ? "request" : "requests"}</span><button type="button" aria-pressed={showTestBookings} onClick={() => setShowTestBookings((value) => !value)} className={`rounded-lg border px-3 py-2 text-xs ${showTestBookings ? "border-[#c99a65] bg-[#fff7e5] text-[#765e2c]" : "border-[#c6dfdc] text-[#587276]"}`}>{showTestBookings ? "Hide test requests" : `Show test requests (${bookings.filter((item) => item.is_test).length})`}</button><div className="flex rounded-lg border border-[#c6dfdc] p-1"><button type="button" aria-pressed={appointmentView === "list"} onClick={() => setAppointmentView("list")} className={`rounded-md px-3 py-1.5 text-xs ${appointmentView === "list" ? "bg-[#e5f7f5] font-semibold text-[#155e62]" : "text-[#587276]"}`}>List</button><button type="button" aria-pressed={appointmentView === "calendar"} onClick={() => setAppointmentView("calendar")} className={`rounded-md px-3 py-1.5 text-xs ${appointmentView === "calendar" ? "bg-[#e5f7f5] font-semibold text-[#155e62]" : "text-[#587276]"}`}>Calendar</button></div><button type="button" onClick={loadBookings} disabled={bookingsLoading} className="rounded-lg border border-[#c6dfdc] px-4 py-2 text-sm disabled:opacity-50">{bookingsLoading ? "Refreshing…" : "Refresh"}</button></div>
+              <div className="flex flex-wrap items-center gap-2"><span className="rounded-full bg-[#effbfa] px-3 py-2 text-xs font-semibold text-[#1a747a]">{filteredBookings.length} {filteredBookings.length === 1 ? "request" : "requests"}</span><div className="flex rounded-lg border border-[#c6dfdc] p-1"><button type="button" aria-pressed={appointmentView === "list"} onClick={() => setAppointmentView("list")} className={`rounded-md px-3 py-1.5 text-xs ${appointmentView === "list" ? "bg-[#e5f7f5] font-semibold text-[#155e62]" : "text-[#587276]"}`}>List</button><button type="button" aria-pressed={appointmentView === "calendar"} onClick={() => setAppointmentView("calendar")} className={`rounded-md px-3 py-1.5 text-xs ${appointmentView === "calendar" ? "bg-[#e5f7f5] font-semibold text-[#155e62]" : "text-[#587276]"}`}>Calendar</button></div><button type="button" onClick={loadBookings} disabled={bookingsLoading} className="rounded-lg border border-[#c6dfdc] px-4 py-2 text-sm disabled:opacity-50">{bookingsLoading ? "Refreshing…" : "Refresh"}</button></div>
             </div>
             {appointmentView === "calendar" && <div className="border-b border-[#e5f0ef] px-6 py-5 sm:px-8">
               <div className="mb-4 flex items-center justify-between gap-3"><button type="button" onClick={() => moveCalendarMonth(-1)} className="rounded-lg border border-[#c6dfdc] px-3 py-2 text-sm" aria-label="Previous month">←</button><h3 className="font-serif text-xl">{calendarMonthKey ? new Date(Number(calendarMonthKey.slice(0, 4)), Number(calendarMonthKey.slice(5, 7)) - 1, 1).toLocaleDateString("en-GB", { month: "long", year: "numeric" }) : "Calendar"}</h3><button type="button" onClick={() => moveCalendarMonth(1)} className="rounded-lg border border-[#c6dfdc] px-3 py-2 text-sm" aria-label="Next month">→</button></div>
@@ -628,9 +584,9 @@ export default function AdminPage() {
             {bookingsMessage && <p role="status" className="mx-6 mt-5 rounded-lg bg-[#fff7e5] p-3 text-sm leading-5 text-[#765e2c] sm:mx-8">{bookingsMessage}</p>}
             {bookingsLoading && bookings.length === 0 ? <p className="px-6 py-10 text-center text-sm text-[#748b8d]">Loading booking requests…</p> : bookings.length === 0 ? <div className="px-6 py-12 text-center"><h3 className="font-serif text-xl">No booking requests yet</h3><p className="mt-2 text-sm text-[#748b8d]">New customer requests will appear here.</p></div> : visibleBookings.length === 0 ? <div className="px-6 py-10 text-center text-sm text-[#748b8d]">No requests on this day.</div> : (
               <div className="divide-y divide-[#e5f0ef]">
-                {visibleBookings.map((booking) => <article key={booking.id} className={`grid gap-4 px-6 py-6 sm:px-8 lg:grid-cols-[1fr_1fr_auto] lg:items-start ${booking.is_test ? "bg-[#fffaf0]" : ""}`}>
+                {visibleBookings.map((booking) => <article key={booking.id} className="grid gap-4 px-6 py-6 sm:px-8 lg:grid-cols-[1fr_1fr_auto] lg:items-start">
                   <div>
-                    <div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold">{booking.customer_name}</h3><span className="rounded-full bg-[#effbfa] px-2.5 py-1 text-[11px] font-semibold capitalize text-[#1a747a]">{booking.status}</span>{booking.is_test && <span className="rounded-full bg-[#f4e5c6] px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-[#765e2c]">Test request · no real payment</span>}<button type="button" onClick={() => void toggleTestBooking(booking)} className="text-xs font-semibold text-[#147e86] underline underline-offset-2">{booking.is_test ? "Mark as regular request" : "Mark as test"}</button></div>
+                    <div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold">{booking.customer_name}</h3><span className="rounded-full bg-[#effbfa] px-2.5 py-1 text-[11px] font-semibold capitalize text-[#1a747a]">{booking.status}</span></div>
                     <a className="mt-2 block break-all text-sm text-[#147e86] underline underline-offset-2" href={`mailto:${booking.customer_email}`}>{booking.customer_email}</a>
                     {booking.customer_phone && <p className="mt-1 text-sm text-[#587276]">Phone: <a className="font-medium text-[#147e86] underline underline-offset-2" href={`tel:${booking.customer_phone}`}>{booking.customer_phone}</a></p>}
                     {booking.customer_whatsapp && <p className="mt-1 text-sm text-[#587276]">WhatsApp: {booking.customer_whatsapp}</p>}
@@ -640,14 +596,7 @@ export default function AdminPage() {
                     <p className="font-semibold">{booking.service}{booking.size ? ` · ${booking.size}` : ""}</p>
                     <p>{new Date(`${booking.preferred_date}T12:00:00`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" })} at {booking.preferred_time.slice(0, 5)}</p>
                     <p>Estimated price: {booking.estimated_price == null ? "to confirm" : `£${booking.estimated_price}`}</p>
-                    {booking.status === "confirmed" && <div className="mt-3 rounded-lg border border-[#c6dfdc] bg-[#f7faf9] p-3">
-                      <p className="text-xs font-bold uppercase tracking-wide text-[#155e62]">Stripe deposit · test mode only</p>
-                      <p className="mt-1 text-xs text-[#587276]">Sandbox only: no real charge or payout. Customers open their private booking page to test checkout after confirmation.</p>
-                      <p className="mt-2 text-sm font-semibold capitalize">Status: {(booking.deposit_status ?? "not_requested").replaceAll("_", " ")}</p>
-                      <div className="mt-2 flex flex-wrap gap-2">
-                        {booking.stripe_checkout_session_id && <button type="button" onClick={() => void manageTestDeposit(booking.id)} disabled={updatingDeposit === booking.id} className="rounded-lg border border-[#c6dfdc] px-3 py-2 text-xs disabled:opacity-50">{updatingDeposit === booking.id ? "Checking…" : "Refresh test status"}</button>}
-                      </div>
-                    </div>}
+                    {booking.status === "confirmed" && <p className="mt-3 rounded-lg border border-[#c6dfdc] bg-[#f7faf9] p-3 text-xs leading-5 text-[#587276]">Online deposits are currently unavailable. Deposit instructions will be shared separately.</p>}
                     {booking.addons?.length > 0 && <p>Add-ons: {booking.addons.join(", ")}</p>}
                     {(booking.hair_colour || booking.hair_colour_custom) && <p>Hair colour: {booking.hair_colour_custom || booking.hair_colour}</p>}
                     <p>{booking.location_type === "home" ? `Home service${booking.address ? ` · ${booking.address}` : ""}` : "Zeina’s location, Walsall WS2"}</p>

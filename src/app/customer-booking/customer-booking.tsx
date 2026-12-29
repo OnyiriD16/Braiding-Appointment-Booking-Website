@@ -8,7 +8,6 @@ type BookingSummary = {
   time: string;
   estimatedPrice: number | null;
   status: "pending" | "confirmed" | "declined" | "cancelled";
-  depositStatus: "not_requested" | "unpaid" | "paid" | "expired";
   rescheduleCount: number;
 };
 
@@ -29,7 +28,7 @@ function monthEnd(value: string) {
   return `${value.slice(0, 7)}-${String(new Date(year, month, 0).getDate()).padStart(2, "0")}`;
 }
 
-export default function CustomerBooking({ token, paymentReturn }: { token: string; paymentReturn: string }) {
+export default function CustomerBooking({ token }: { token: string }) {
   const [booking, setBooking] = useState<BookingSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -45,20 +44,11 @@ export default function CustomerBooking({ token, paymentReturn }: { token: strin
     }
     if (showFeedback) setBusy(true);
     try {
-      if (paymentReturn === "success") {
-        await fetch("/api/customer-booking", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ token, action: "refresh" }),
-        });
-      }
       const response = await fetch(`/api/customer-booking?token=${encodeURIComponent(token)}`, { cache: "no-store" });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || "Could not load this booking.");
       setBooking(result.booking as BookingSummary);
-      if (paymentReturn === "success") setMessage("Sandbox checkout returned. Refresh the status below to confirm the test payment.");
-      else if (paymentReturn === "cancelled") setMessage("Checkout was cancelled. No payment was taken.");
-      else if (showFeedback) setMessage("Booking status refreshed.");
+      if (showFeedback) setMessage("Booking status refreshed.");
       else setMessage("");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Could not load this booking.");
@@ -66,36 +56,12 @@ export default function CustomerBooking({ token, paymentReturn }: { token: strin
       setLoading(false);
       setBusy(false);
     }
-  }, [token, paymentReturn]);
+  }, [token]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => { void refresh(); }, 0);
     return () => window.clearTimeout(timer);
   }, [refresh]);
-
-  async function startCheckout() {
-    setBusy(true);
-    setMessage("");
-    try {
-      const response = await fetch("/api/customer-booking", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token, action: "checkout" }),
-      });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.error || "Could not start checkout.");
-      if (result.paid) {
-        await refresh(true);
-      } else if (typeof result.checkoutUrl === "string") {
-        window.location.assign(result.checkoutUrl);
-      } else {
-        throw new Error("Checkout is unavailable right now. Refresh this page and try again.");
-      }
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Could not start checkout.");
-      setBusy(false);
-    }
-  }
 
   async function changeBooking(action: "cancel" | "reschedule") {
     setBusy(true);
@@ -152,15 +118,7 @@ export default function CustomerBooking({ token, paymentReturn }: { token: strin
             <a href={`/api/customer-booking/calendar?token=${encodeURIComponent(token)}`} download="braids-by-zeina-appointment.ics" className="mt-3 inline-block rounded-lg border border-[#c6dfdc] bg-white px-4 py-2.5 text-sm font-semibold text-[#147e86]">Add to calendar</a>
             <p className="mt-2 text-xs leading-5 text-[#748b8d]">The event uses an estimated one-hour block until service durations are confirmed.</p>
           </div>}
-          {booking.status === "confirmed" && <div className="mt-5 rounded-xl border border-[#c6dfdc] bg-[#f5faf9] p-4">
-            <p className="text-xs font-bold uppercase tracking-wide text-[#155e62]">Deposit · Stripe Sandbox</p>
-            <p className="mt-2 text-sm leading-6 text-[#587276]">This checkout is for testing only. It cannot charge real money.</p>
-            <p className="mt-3 text-sm font-semibold capitalize">Status: {booking.depositStatus.replaceAll("_", " ")}</p>
-            {booking.depositStatus === "paid" ? <p className="mt-3 text-sm font-semibold text-[#376548]">Sandbox payment received.</p> : <div className="mt-3 flex flex-wrap gap-2">
-              <button type="button" onClick={() => void startCheckout()} disabled={busy} className="rounded-lg bg-[#1499a2] px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">{busy ? "Opening checkout…" : "Pay £10 deposit (Sandbox)"}</button>
-              {booking.depositStatus === "unpaid" && <button type="button" onClick={() => void refresh(true)} disabled={busy} className="rounded-lg border border-[#c6dfdc] px-4 py-2.5 text-sm disabled:opacity-50">Refresh payment status</button>}
-            </div>}
-          </div>}
+          {booking.status === "confirmed" && <p className="mt-5 rounded-xl border border-[#c6dfdc] bg-[#f5faf9] p-4 text-sm leading-6 text-[#587276]">Deposit instructions will be shared separately. Online deposit payments are currently unavailable.</p>}
           {booking.status === "declined" && <p className="mt-5 rounded-xl bg-[#f5faf9] p-4 text-sm leading-6 text-[#587276]">This request wasn’t confirmed. No deposit is due.</p>}
           {booking.status === "cancelled" && <p className="mt-5 rounded-xl bg-[#f5faf9] p-4 text-sm leading-6 text-[#587276]">This request is cancelled. No further payment is due here.</p>}
           <button type="button" onClick={() => void refresh(true)} disabled={busy} className="mt-5 text-sm font-semibold text-[#147e86] underline underline-offset-2 disabled:opacity-50">Refresh booking status</button>

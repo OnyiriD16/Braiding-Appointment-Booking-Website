@@ -1,6 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { readCustomerBookingToken } from "@/lib/customer-booking-token";
 import { addDateDays, has48HoursNotice, isOpenBookingTime, isValidDateKey, londonDateKey } from "@/lib/booking-slot";
+import { bookingStatusCopy, sendBookingMessage, type NotificationChannel } from "@/lib/booking-notifications";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +18,9 @@ type Booking = {
   stripe_checkout_session_id: string | null;
   stripe_checkout_url: string | null;
   reschedule_count: number;
+  notify_email: boolean;
+  notify_sms: boolean;
+  customer_phone: string | null;
 };
 
 function getDatabase() {
@@ -31,7 +35,7 @@ async function getBooking(token: string) {
   const supabase = getDatabase();
   if (!id || !supabase) return null;
   const { data, error } = await supabase.from("zeina_booking_requests")
-    .select("id, customer_email, service, preferred_date, preferred_time, estimated_price, status, deposit_status, stripe_checkout_session_id, stripe_checkout_url, reschedule_count")
+    .select("id, customer_email, customer_phone, notify_email, notify_sms, service, preferred_date, preferred_time, estimated_price, status, deposit_status, stripe_checkout_session_id, stripe_checkout_url, reschedule_count")
     .eq("id", id).maybeSingle();
   if (error || !data) return null;
   return { supabase, booking: data as Booking };
@@ -174,7 +178,42 @@ export async function POST(request: Request) {
       .eq("id", booking.id).eq("status", booking.status).select("id").maybeSingle();
     if (error) return Response.json({ error: "Could not cancel this request. Please try again." }, { status: 503 });
     if (!cancelled) return Response.json({ error: "This request changed while you were updating it. Refresh the page and try again." }, { status: 409 });
-    return Response.json({ ok: true, status: "cancelled" });
+
+    const { subject, message } = bookingStatusCopy(booking, "cancelled");
+    const recipients: Array<{ channel: NotificationChannel; recipient: string }> = [];
+    if (booking.notify_email && booking.customer_email) recipients.push({ channel: "email", recipient: booking.customer_email });
+    if (booking.notify_sms && booking.customer_phone) recipients.push({ channel: "sms", recipient: booking.customer_phone });
+    const eventKey = "status-cancelled-" + new Date().toISOString();
+    const notifications: Array<{ channel: NotificationChannel; deliveryStatus: string }> = [];
+
+    for (const item of recipients) {
+      const { data: log, error: logError } = await supabase.from("zeina_booking_notification_logs")
+        .insert({
+          booking_id: booking.id,
+          event_key: eventKey,
+          event_type: "status_update",
+          appointment_status: "cancelled",
+          channel: item.channel,
+          recipient: item.recipient,
+          delivery_status: "queued",
+        })
+        .select("id").single();
+      if (logError || !log) {
+        notifications.push({ channel: item.channel, deliveryStatus: "not logged" });
+        continue;
+      }
+
+      const delivery = await sendBookingMessage(item.channel, item.recipient, subject, message);
+      await supabase.from("zeina_booking_notification_logs").update({
+        delivery_status: delivery.deliveryStatus,
+        provider_reference: delivery.providerReference,
+        error_message: delivery.errorMessage,
+        sent_at: delivery.deliveryStatus === "sent" ? new Date().toISOString() : null,
+      }).eq("id", log.id);
+      notifications.push({ channel: item.channel, deliveryStatus: delivery.deliveryStatus });
+    }
+
+    return Response.json({ ok: true, status: "cancelled", notifications });
   }
 
   const date = typeof input.date === "string" && isValidDateKey(input.date) ? input.date : "";
